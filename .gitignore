@@ -1,0 +1,11 @@
+.venv/
+.venv312/
+.windows-build/
+.build-venv/
+__pycache__/
+build/
+dist/
+*.spec
+artifacts/
+Logs/
+*.log
