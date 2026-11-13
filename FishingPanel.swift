@@ -101,6 +101,12 @@ final class Panel: NSObject, NSApplicationDelegate {
         fx.material = .hudWindow; fx.blendingMode = .behindWindow; fx.state = .active
         window.contentView = fx
 
+        // A long status text must never stretch the window: let the label shrink and truncate instead.
+        statusLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        statusLabel.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        window.contentMinSize = NSSize(width: 280, height: 304)
+        window.contentMaxSize = NSSize(width: 280, height: 304)
+
         dot.wantsLayer = true; dot.layer?.cornerRadius = 5
         dot.translatesAutoresizingMaskIntoConstraints = false
         let title = label("Forever Fishing", size: 12, weight: .semibold, color: .secondaryLabelColor)
@@ -176,6 +182,7 @@ final class Panel: NSObject, NSApplicationDelegate {
         lastMood = m
         dot.layer?.backgroundColor = m.color.cgColor
         statusLabel.stringValue = text
+        statusLabel.toolTip = text          // full text on hover when it is truncated
         statusLabel.textColor = m == .idle ? .secondaryLabelColor : .labelColor
     }
 
