@@ -1,0 +1,23 @@
+# Python
+.venv/
+__pycache__/
+
+# Built binaries
+Forever Fishing.app/
+audiotap
+keypress
+make_icon
+FishingPanel
+
+# Recordings from WoW (large, private) and local helper files
+samples/
+samples_*/
+clips/
+*.raw
+*.wav
+fish.command
+
+# Icon source image (not published; put your own at assets/icon_source.png)
+assets/icon_source.png
+
+.DS_Store

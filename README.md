@@ -1,0 +1,62 @@
+# Forever Fishing
+
+A small macOS helper for World of Warcraft (Forever): it listens to WoW's audio, detects the fishing bite and
+presses a key to reel in and cast again. A mini window shows status and counters.
+
+> **Note:** Automating input may violate Blizzard's terms of service and can get your account banned.
+> Use it at your own risk.
+
+## Requirements
+
+- macOS 14.2 or newer (Core Audio process tap)
+- Xcode Command Line Tools (`xcode-select --install`)
+- Python 3 with `numpy`
+- In WoW: a key bound to "cast / reel in" (the default in the code is `#` on a German keyboard) and sound on
+  (other sounds may be muted, the fishing sounds must not be)
+
+## Install
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+./build_app.sh
+```
+
+The script builds the helper tools (`audiotap`, `keypress`) and the app `Forever Fishing.app`.
+For a custom icon, put an image at `assets/icon_source.png` and run `./build_app.sh` again.
+
+## Usage
+
+1. Open `Forever Fishing.app`. On first use macOS asks for **Accessibility** (to send the key) and, when the loop
+   starts, for **Audio capture** (to read WoW's sound). Allow both.
+2. Start WoW and keep its window visible (do not minimize it or move it to another desktop).
+3. Press **Start** in the app. ⌘Q quits the app and the loop. The arrow at the top right resets the counters.
+
+It also runs without the app, in a terminal:
+
+```bash
+.venv/bin/python fish.py              # run the loop (Ctrl-C stops it)
+.venv/bin/python fish.py --dry        # detect only, do not send keys
+.venv/bin/python fish.py --key-test   # send the key once (tests the Accessibility permission)
+```
+
+## How it works
+
+- `audiotap.swift` taps the audio of WoW only (Core Audio process tap) and outputs it as Float32 mono.
+- `fish.py` analyzes the loudness: a bite is a loud, sustained sound. Short sounds (menu, bags) and quiet
+  bites of other players are ignored.
+- `keypress.swift` sends the key straight to the WoW process, even when another window is in front, and
+  checks the permission and whether WoW is visible.
+- `FishingPanel.swift` is the window; it runs `fish.py` in the background and reads its output.
+
+The loop stops by itself when WoW closes or is not visible, when audio stops arriving, after too many
+timeouts or false bites in a row, or when a permission is missing.
+
+## Configuration
+
+At the top of [`fish.py`](fish.py): the key (`KEYCODE`), the bite thresholds (`BITE_RMS`, `CONFIRM_RMS`,
+`SUSTAIN_RMS`), wait times and abort limits. The thresholds were tuned on the author's own recordings and
+may need adjusting for a different sound setup.
+
+To measure your own values: `.venv/bin/python record.py 0.005` records WoW's audio and saves loud events
+as WAV clips (folder `samples_…`, not part of the repo).
