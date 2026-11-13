@@ -37,6 +37,7 @@ ENV_CHECK_EVERY = 3.0   # seconds between WoW checks (running? visible?)
 NOT_VISIBLE_LIMIT = 3   # this many "not visible" checks in a row -> abort
 RANDOM_PAUSE_EVERY = (5, 12)  # extra pause after a random number of catches
 RANDOM_PAUSE_SECONDS = (5, 15) # length of the extra pause
+LOG_FILE = False        # write the output of each run to fish.log (overwritten per start)
 DEBUG_SAMPLES = False   # debug mode: record the whole run (full.raw) and every bite candidate as WAV into samples_run/<time>/
 SPECTRAL_MIN = matcher.SPECTRAL_MIN   # minimum similarity (0..1) to a bite sound
 SR = 48000
@@ -47,7 +48,7 @@ BLOCK = SR // 50        # 20 ms
 SETTING_KEYS = ["KEYCODE",
                 "REACT_DELAY", "LOOT_WAIT", "RECAST_PAUSE", "BITE_TIMEOUT", "RANDOM_PAUSE_EVERY", "RANDOM_PAUSE_SECONDS",
                 "BITE_RMS", "BITE_WINDOW", "CONFIRM_RMS", "CONFIRM_SECONDS", "SUSTAIN_FROM", "SUSTAIN_TO", "SUSTAIN_RMS",
-                "SPECTRAL_CHECK", "SPECTRAL_MIN", "DEBUG_SAMPLES",
+                "SPECTRAL_CHECK", "SPECTRAL_MIN", "LOG_FILE", "DEBUG_SAMPLES",
                 "MAX_TIMEOUTS", "MAX_IGNORED", "NO_AUDIO_TIMEOUT", "ENV_CHECK_EVERY", "NOT_VISIBLE_LIMIT"]
 DEFAULTS = {k: (list(globals()[k]) if isinstance(globals()[k], tuple) else globals()[k]) for k in SETTING_KEYS}
 SETTINGS_FILE = f"{HERE}/settings.json"
@@ -151,7 +152,7 @@ class _Tee:
         self.s.flush(); self.f.flush()
 
 def main():
-    if "--replay" not in sys.argv:
+    if LOG_FILE and "--replay" not in sys.argv:
         sys.stdout = _Tee(sys.stdout, f"{HERE}/fish.log")
     dry = "--dry" in sys.argv
     if "--replay" in sys.argv:

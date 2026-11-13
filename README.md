@@ -63,5 +63,5 @@ mode. Saved values go to `settings.json` (not in git) and apply from the next st
 [`fish.py`](fish.py) (`fish.py --defaults` prints them). The thresholds were tuned on the author's own recordings and
 may need adjusting for a different sound setup.
 
-Debug mode records the whole run (`full.raw`) and every bite candidate as a WAV clip into `samples_run/<time>/`
+With "Write log file" every run's output is also saved to `fish.log`. Debug mode records the whole run (`full.raw`) and every bite candidate as a WAV clip into `samples_run/<time>/`
 (not part of the repo). To record by hand instead: `.venv/bin/python record.py 0.005`.

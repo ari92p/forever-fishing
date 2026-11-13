@@ -91,53 +91,57 @@ func keyName(forCode code: Int) -> String {
     return "Key \(code)"
 }
 
-/// Clickable tile in the main window: "FISHING-KEY" caption and the key in big type; click = pick a new key.
+/// Key display in the main window (no box): the key in big type, caption below, right-aligned.
+/// A double-click on the key itself (not the whole area) starts picking a new key.
 final class KeyTile: NSView {
-    let caption = label("FISHING-KEY", size: 10, weight: .semibold, color: .tertiaryLabelColor)
-    let value = label("#", size: 60, weight: .bold, rounded: true)
-    let hint = label("Esc: cancel", size: 10, weight: .semibold, color: .secondaryLabelColor)
-    var onClick: (() -> Void)?
+    let caption = label("FISHING-KEY", size: 9.5, weight: .semibold, color: .tertiaryLabelColor)
+    let value = label("#", size: 60, weight: .bold, rounded: true, mono: true)
+    var onChange: (() -> Void)?
     var locked = false { didSet { alphaValue = locked ? 0.45 : 1 } }
-    private var hovering = false { didSet { refresh() } }
     private(set) var capturing = false { didSet { refresh() } }
 
     init() {
         super.init(frame: .zero)
-        wantsLayer = true; layer?.cornerRadius = 10
         translatesAutoresizingMaskIntoConstraints = false
-        for v in [caption, value, hint] { addSubview(v); v.alignment = .right }
-        hint.isHidden = true
+        addSubview(caption); addSubview(value)
+        caption.alignment = .right; value.alignment = .right
+        value.maximumNumberOfLines = 2
         NSLayoutConstraint.activate([
-            caption.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            caption.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            value.topAnchor.constraint(equalTo: caption.bottomAnchor, constant: 0),
-            value.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            value.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 8),
-            hint.topAnchor.constraint(equalTo: value.bottomAnchor, constant: -4),
-            hint.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            // vertical position comes from the Panel: baselines are tied to the catch counter, so the font size never moves anything
+            value.trailingAnchor.constraint(equalTo: trailingAnchor),
+            value.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor),
+            caption.trailingAnchor.constraint(equalTo: trailingAnchor),
         ])
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+        refresh()
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    private func setFont(_ size: CGFloat, _ weight: NSFont.Weight) {
+        var f = NSFont.systemFont(ofSize: size, weight: weight)
+        if let d = f.fontDescriptor.withDesign(.rounded), let rf = NSFont(descriptor: d, size: size) { f = rf }
+        value.font = f
+    }
     func setKey(_ name: String) {
         value.stringValue = name
-        value.font = NSFont.systemFont(ofSize: name.count <= 1 ? 60 : name.count <= 5 ? 30 : 22, weight: .bold)
-        if let d = value.font?.fontDescriptor.withDesign(.rounded), let f = NSFont(descriptor: d, size: value.font!.pointSize) { value.font = f }
+        setFont(name.count <= 1 ? 60 : name.count <= 5 ? 30 : 22, .bold)
     }
     func setCapturing(_ on: Bool) {
         capturing = on
-        hint.isHidden = !on
-        if on { value.stringValue = "Press a key …"; value.font = NSFont.systemFont(ofSize: 14, weight: .semibold) }
+        caption.stringValue = on ? "ESC: CANCEL" : "FISHING-KEY"
+        if on { value.stringValue = "Press a key …"; setFont(14, .semibold) }
     }
-    func refresh() {
-        layer?.backgroundColor = (capturing ? NSColor.systemBlue.withAlphaComponent(0.2)
-                                  : hovering && !locked ? NSColor.white.withAlphaComponent(0.07) : NSColor.clear).cgColor
+    /// Only the key text reacts; everywhere else the click passes through.
+    override func hitTest(_ p: NSPoint) -> NSView? {
+        let local = convert(p, from: superview)
+        return value.frame.contains(local) ? self : nil
     }
-    override func mouseEntered(with e: NSEvent) { hovering = true }
-    override func mouseExited(with e: NSEvent) { hovering = false }
-    override func mouseDown(with e: NSEvent) { if !locked { onClick?() } }
-    override func resetCursorRects() { if !locked { addCursorRect(bounds, cursor: .pointingHand) } }
+    override func mouseDown(with e: NSEvent) { if e.clickCount == 2 && !locked { onChange?() } }
+
+    func refresh() {          // no box: the capture state is shown by the accent color
+        let c: NSColor = capturing ? .systemBlue : .labelColor
+        value.textColor = c
+        caption.textColor = capturing ? .systemBlue : .tertiaryLabelColor
+    }
 }
 
 final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate {
@@ -247,7 +251,10 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
 
             bigCount.topAnchor.constraint(equalTo: dot.bottomAnchor, constant: 8),
             bigCount.leadingAnchor.constraint(equalTo: fx.leadingAnchor, constant: pad - 2),
-            keyTile.topAnchor.constraint(equalTo: bigCount.topAnchor, constant: 2),
+            keyTile.topAnchor.constraint(equalTo: bigCount.topAnchor),
+            keyTile.bottomAnchor.constraint(equalTo: bigCaption.bottomAnchor),
+            keyTile.value.lastBaselineAnchor.constraint(equalTo: bigCount.lastBaselineAnchor),
+            keyTile.caption.lastBaselineAnchor.constraint(equalTo: bigCaption.lastBaselineAnchor),
             keyTile.trailingAnchor.constraint(equalTo: fx.trailingAnchor, constant: -pad),
             keyTile.widthAnchor.constraint(equalTo: timeTile.widthAnchor),
             bigCaption.topAnchor.constraint(equalTo: bigCount.bottomAnchor, constant: -6),
@@ -270,7 +277,7 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
         ])
         keyCode = (readSettingsFile()["KEYCODE"] as? NSNumber)?.intValue ?? 42
         keyTile.setKey(keyName(forCode: keyCode))
-        keyTile.onClick = { [weak self] in self?.startKeyCapture() }
+        keyTile.onChange = { [weak self] in self?.startKeyCapture() }
         setMood(.idle, "Stopped")
         styleButton(running: false)
         window.makeKeyAndOrderFront(nil)
@@ -286,6 +293,7 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
             autostartPending = true            // starts as soon as the sounds are there
         }
         checkSounds()
+        settings.prefetchDefaults()
     }
 
     // MARK: Game sounds (the Start button waits until they are there)
@@ -350,6 +358,11 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
 
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
 
+    /// Losing focus (another window or app in front) cancels a running key capture.
+    func windowDidResignKey(_ n: Notification) {
+        if (n.object as? NSWindow) === window, keyMonitor != nil { stopKeyCapture() }
+    }
+
     /// Closing the main window quits the app, including an open settings window.
     func windowWillClose(_ n: Notification) {
         if (n.object as? NSWindow) === window { settings.window?.close(); NSApp.terminate(nil) }
@@ -378,8 +391,12 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
     func startKeyCapture() {
         if proc != nil || keyMonitor != nil { return }
         keyTile.setCapturing(true)
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] e in
             guard let self = self else { return e }
+            if e.type == .leftMouseDown {                          // a click anywhere cancels the capture
+                self.stopKeyCapture()
+                return e
+            }
             if e.keyCode != 53 {                                   // 53 = Esc: cancel, keep the old key
                 self.keyCode = Int(e.keyCode)
                 var o = readSettingsFile(); o["KEYCODE"] = self.keyCode; o.removeValue(forKey: "KEY_NAME")
@@ -441,7 +458,7 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
                 s.proc = nil
                 if let st = s.startTime { s.accumulated += Date().timeIntervalSince(st) }
                 s.startTime = nil
-                s.keyTile.locked = false; s.keyTile.window?.invalidateCursorRects(for: s.keyTile)
+                s.keyTile.locked = false;
                 s.styleButton(running: false)
                 if s.lastMood != .error {
                     s.setMood(.idle, "Stopped")
@@ -451,7 +468,7 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
         }
         do { try p.run() } catch { setMood(.error, "Error: \(error.localizedDescription)"); return }
         proc = p; startTime = Date()
-        keyTile.locked = true; keyTile.window?.invalidateCursorRects(for: keyTile)
+        keyTile.locked = true;
         styleButton(running: true)
         setMood(.waiting, "Starting …")
     }
@@ -589,11 +606,28 @@ let settingSections: [(String, [Setting])] = [
         Setting(key: "NOT_VISIBLE_LIMIT", title: "Max \"not visible\" checks", hint: "In a row, then the run stops", kind: .int, min: 1),
     ]),
     ("Debug", [
+        Setting(key: "LOG_FILE", title: "Write log file", hint: "Saves the output of every run to fish.log in the project folder", kind: .bool),
         Setting(key: "DEBUG_SAMPLES", title: "Record samples", hint: "Records the whole run and every bite candidate into samples_run/", kind: .bool),
     ]),
 ]
 
 final class FlippedView: NSView { override var isFlipped: Bool { true } }
+
+/// Root of the settings window: takes the initial focus so that no text field starts in edit mode.
+final class FocusRootView: NSView { override var acceptsFirstResponder: Bool { true } }
+
+/// Cheap 1 px divider (NSBox separators are slow to scroll with dozens of rows).
+final class Divider: NSView {
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        translatesAutoresizingMaskIntoConstraints = false
+        heightAnchor.constraint(equalToConstant: 1).isActive = true
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func updateLayer() { layer?.backgroundColor = NSColor.separatorColor.cgColor }
+    override var wantsUpdateLayer: Bool { true }
+}
 
 final class SettingsController: NSObject {
     var window: NSWindow?
@@ -603,15 +637,41 @@ final class SettingsController: NSObject {
     let message = label("", size: 12, color: .systemRed)
     var onSaved: (() -> Void)?
 
+    /// At app start: loads the defaults in the background (python takes ~0.1 s) and prebuilds the window, so it opens instantly.
+    func prefetchDefaults() {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let d = self?.loadDefaults() else { return }
+            DispatchQueue.main.async {
+                guard let s = self else { return }
+                if s.defaults.isEmpty { s.defaults = d }
+                if s.window == nil { s.build() }       // build the window while nobody waits; opening it is then instant
+            }
+        }
+    }
+
     func show() {
-        if let w = window { w.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); return }
-        guard let d = loadDefaults() else {
+        if defaults.isEmpty, let d = loadDefaults() { defaults = d }
+        guard !defaults.isEmpty else {
             let a = NSAlert(); a.messageText = "Settings could not be loaded"
             a.informativeText = "Running fish.py --defaults failed. Is the Python environment (.venv) set up?"
             a.runModal(); return
         }
-        defaults = d
-        build()
+        if window == nil { build() } else { reloadValues() }     // reopening discards edits that were not saved
+        window?.makeKeyAndOrderFront(nil)
+        window?.makeFirstResponder(window?.contentView)           // no field starts in edit mode
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// Puts the saved values (or the defaults) back into the fields.
+    func reloadValues() {
+        let current = defaults.merging(savedValues()) { _, saved in saved }
+        for (_, items) in settingSections {
+            for s in items {
+                if s.kind == .bool { switches[s.key]?.state = (current[s.key] as? Bool ?? false) ? .on : .off; continue }
+                for (tf, t) in zip(fields[s.key] ?? [], texts(for: s, from: current)) { tf.stringValue = t }
+            }
+        }
+        setMessage("")
     }
 
     /// The defaults live in fish.py only (single source); fish.py prints them as JSON.
@@ -657,7 +717,8 @@ final class SettingsController: NSObject {
         w.appearance = NSAppearance(named: .darkAqua)
         w.isReleasedWhenClosed = false
         window = w
-        let root = NSView(); w.contentView = root
+        let root = FocusRootView(); w.contentView = root
+        w.initialFirstResponder = root
 
         // Scrollable list of sections
         let scroll = NSScrollView()
@@ -686,7 +747,7 @@ final class SettingsController: NSObject {
                 stack.addArrangedSubview(r)
                 r.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
                 if i < items.count - 1 {
-                    let sep = NSBox(); sep.boxType = .separator; sep.translatesAutoresizingMaskIntoConstraints = false
+                    let sep = Divider()
                     stack.addArrangedSubview(sep)
                     sep.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
                 }
@@ -696,7 +757,7 @@ final class SettingsController: NSObject {
 
         // Bottom bar
         let bar = NSView(); bar.translatesAutoresizingMaskIntoConstraints = false
-        let line = NSBox(); line.boxType = .separator; line.translatesAutoresizingMaskIntoConstraints = false
+        let line = Divider()
         let defaultsBtn = NSButton(title: "Restore defaults", target: self, action: #selector(restoreDefaults))
         let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancelTapped))
         cancel.keyEquivalent = "\u{1b}"
@@ -709,7 +770,7 @@ final class SettingsController: NSObject {
         root.addSubview(scroll); root.addSubview(bar)
         NSLayoutConstraint.activate([
             bar.leadingAnchor.constraint(equalTo: root.leadingAnchor), bar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            bar.bottomAnchor.constraint(equalTo: root.bottomAnchor), bar.heightAnchor.constraint(equalToConstant: 84),
+            bar.bottomAnchor.constraint(equalTo: root.bottomAnchor), bar.heightAnchor.constraint(equalToConstant: 72),
             line.topAnchor.constraint(equalTo: bar.topAnchor),
             line.leadingAnchor.constraint(equalTo: bar.leadingAnchor), line.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
             message.topAnchor.constraint(equalTo: bar.topAnchor, constant: 12),
@@ -726,20 +787,20 @@ final class SettingsController: NSObject {
             scroll.bottomAnchor.constraint(equalTo: bar.topAnchor),
         ])
         w.center()
-        w.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
     }
 
     func row(_ s: Setting, current: [String: Any]) -> NSView {
         let title = label(s.title, size: 13, weight: .medium)
-        let hint = label(s.hint, size: 11, color: .secondaryLabelColor)
+        let unitNames = ["s": "seconds", "catches": "catches"]
+        let unitSuffix = s.unit.isEmpty ? "" : " (\(unitNames[s.unit] ?? s.unit))"
+        let hint = label(s.hint + unitSuffix, size: 11, color: .secondaryLabelColor)
         hint.lineBreakMode = .byWordWrapping; hint.maximumNumberOfLines = 2
-        hint.preferredMaxLayoutWidth = 270
+        hint.preferredMaxLayoutWidth = 366
         let text = NSStackView(views: [title, hint]); text.orientation = .vertical; text.alignment = .leading; text.spacing = 2
         text.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         text.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(250), for: .horizontal)
 
-        let right = NSStackView(); right.orientation = .horizontal; right.spacing = 6; right.alignment = .centerY
+        let right = NSStackView(); right.orientation = .horizontal; right.spacing = 6; right.alignment = .centerY; right.distribution = .fill
         if s.kind == .bool {
             let sw = NSSwitch(); sw.state = (current[s.key] as? Bool ?? false) ? .on : .off
             switches[s.key] = sw
@@ -755,21 +816,18 @@ final class SettingsController: NSObject {
                 right.addArrangedSubview(tf); fs.append(tf)
             }
             fields[s.key] = fs
-            let unit = label(s.unit, size: 11, color: .secondaryLabelColor)
-            unit.translatesAutoresizingMaskIntoConstraints = false
-            unit.widthAnchor.constraint(equalToConstant: 46).isActive = true
-            right.addArrangedSubview(unit)
         }
         // Fixed-width, right-aligned column so all fields line up across rows
         let spacer = NSView(); spacer.translatesAutoresizingMaskIntoConstraints = false
         spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         right.insertArrangedSubview(spacer, at: 0)
         right.translatesAutoresizingMaskIntoConstraints = false
-        right.widthAnchor.constraint(equalToConstant: 224).isActive = true
+        right.widthAnchor.constraint(equalToConstant: 150).isActive = true
         right.setContentHuggingPriority(NSLayoutConstraint.Priority(1000), for: .horizontal)
         right.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1000), for: .horizontal)
 
         let r = NSStackView(views: [text, right]); r.orientation = .horizontal; r.alignment = .centerY; r.spacing = 12
+        r.distribution = .fill      // the text stretches, so the input column always sits at the right edge
         r.edgeInsets = NSEdgeInsets(top: 9, left: 0, bottom: 9, right: 0)
         r.translatesAutoresizingMaskIntoConstraints = false
         return r
