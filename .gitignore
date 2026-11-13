@@ -17,7 +17,15 @@ clips/
 *.wav
 fish.command
 
+# Local run data: log, saved settings, debug recordings
+fish.log
+settings.json
+samples_run/
+
 # Icon source image (not published; put your own at assets/icon_source.png)
 assets/icon_source.png
+
+# Game sounds (Blizzard files, downloaded by sounds.py)
+assets/sounds/
 
 .DS_Store

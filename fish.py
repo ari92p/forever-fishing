@@ -9,24 +9,25 @@
 Stop with Ctrl-C in a terminal. The loop also stops by itself when something goes wrong
 (WoW closed or not visible, no audio, too many timeouts or false bites, missing permission).
 """
-import collections, os, random, subprocess, sys, time, wave
+import collections, json, os, random, subprocess, sys, time, wave
 import numpy as np
-import matcher
+import matcher, sounds
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # ---- Settings ------------------------------------------------------------
-KEYCODE = 42            # '#' on a German keyboard (kVK_ANSI_Backslash)
-CAST_PRESSES = 1        # key presses to cast (2 reeled in again immediately)
-REEL_PRESSES = 1        # key presses to reel in
+KEYCODE = 42            # fishing key for cast and reel in (42 = kVK_ANSI_Backslash, '#' on a German keyboard)
+CAST_PRESSES = 1        # key presses to cast (fixed, not a setting; 2 reels in again immediately)
+REEL_PRESSES = 1        # key presses to reel in (fixed, not a setting)
 BITE_RMS = 0.02         # 100 ms RMS above which a sound counts as a bite candidate (background max ~0.0115)
 BITE_WINDOW = 0.1       # seconds
 REACT_DELAY = (0.35, 0.9)      # reaction time after the bite
-LOOT_WAIT = (1.8, 2.6)         # wait after reeling in (loot)
-RECAST_PAUSE = (0.6, 1.4)      # pause before the next cast
+LOOT_WAIT = (1.1, 1.6)         # wait after reeling in (the loot sound comes ~0.5 s after and is over after ~1 s)
+RECAST_PAUSE = (0.1, 0.5)      # pause before the next cast
 CONFIRM_RMS = 0.037     # after the trigger, the 100 ms level must rise this high within CONFIRM_SECONDS
 SUSTAIN_FROM, SUSTAIN_TO = 0.6, 1.2   # sustain check: time window after the trigger ...
 SUSTAIN_RMS = 0.006     # ... in which the mean level must still be this high (UI clicks: <= 0.002, bites: >= 0.019; 0 = off)
+SPECTRAL_CHECK = True   # audio comparison: the sound must also spectrally match a bite (matcher.py, SPECTRAL_MIN)
 CONFIRM_SECONDS = 0.4   # (own bites: >= 0.043, other players' / distant ones: <= 0.032; 0 = check off)
 BITE_TIMEOUT = 28.0     # no bite -> cast again
 MAX_TIMEOUTS = 4        # this many timeouts in a row -> abort
@@ -36,9 +37,51 @@ ENV_CHECK_EVERY = 3.0   # seconds between WoW checks (running? visible?)
 NOT_VISIBLE_LIMIT = 3   # this many "not visible" checks in a row -> abort
 RANDOM_PAUSE_EVERY = (5, 12)  # extra pause after a random number of catches
 RANDOM_PAUSE_SECONDS = (5, 15) # length of the extra pause
+DEBUG_SAMPLES = False   # debug mode: record the whole run (full.raw) and every bite candidate as WAV into samples_run/<time>/
+SPECTRAL_MIN = matcher.SPECTRAL_MIN   # minimum similarity (0..1) to a bite sound
 SR = 48000
 BLOCK = SR // 50        # 20 ms
 # --------------------------------------------------------------------------
+
+# User settings: the window app writes settings.json, which overrides the defaults above at every start.
+SETTING_KEYS = ["KEYCODE",
+                "REACT_DELAY", "LOOT_WAIT", "RECAST_PAUSE", "BITE_TIMEOUT", "RANDOM_PAUSE_EVERY", "RANDOM_PAUSE_SECONDS",
+                "BITE_RMS", "BITE_WINDOW", "CONFIRM_RMS", "CONFIRM_SECONDS", "SUSTAIN_FROM", "SUSTAIN_TO", "SUSTAIN_RMS",
+                "SPECTRAL_CHECK", "SPECTRAL_MIN", "DEBUG_SAMPLES",
+                "MAX_TIMEOUTS", "MAX_IGNORED", "NO_AUDIO_TIMEOUT", "ENV_CHECK_EVERY", "NOT_VISIBLE_LIMIT"]
+DEFAULTS = {k: (list(globals()[k]) if isinstance(globals()[k], tuple) else globals()[k]) for k in SETTING_KEYS}
+SETTINGS_FILE = f"{HERE}/settings.json"
+
+def load_settings():
+    """Apply settings.json over the defaults. Invalid entries are skipped with a warning."""
+    try:
+        with open(SETTINGS_FILE) as fh:
+            data = json.load(fh)
+    except FileNotFoundError:
+        return
+    except Exception as e:
+        print(f"WARNING: settings.json unreadable, using defaults: {e}", flush=True)
+        return
+    for k in SETTING_KEYS:
+        if k not in data:
+            continue
+        v, d = data[k], DEFAULTS[k]
+        ok = (isinstance(v, bool) if isinstance(d, bool)
+              else isinstance(v, list) and len(v) == 2 and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in v) and v[0] <= v[1] if isinstance(d, list)
+              else isinstance(v, (int, float)) and not isinstance(v, bool))
+        if not ok:
+            print(f"WARNING: settings.json: invalid value for {k}: {v!r} - using the default", flush=True)
+            continue
+        if isinstance(d, list):
+            v = tuple(int(x) for x in v) if all(isinstance(x, int) for x in d) else tuple(float(x) for x in v)
+        elif isinstance(d, int) and not isinstance(d, bool):
+            v = int(v)
+        elif isinstance(d, float):
+            v = float(v)
+        globals()[k] = v
+    matcher.SPECTRAL_MIN = SPECTRAL_MIN
+
+load_settings()
 
 class BiteDetector:
     """Sliding RMS over 100 ms; returns True when it exceeds BITE_RMS."""
@@ -82,7 +125,9 @@ def replay(path):
         t = i / SR
         if det.feed(a[i:i + BLOCK]) and t - last > 8:
             hits += 1; last = t
-            print(f"Bite detected at t={t:6.1f}s")
+            clip = a[max(0, i - int(0.2 * SR)):i + int(0.6 * SR)]
+            score, ok = matcher.classify(clip)
+            print(f"Bite detected at t={t:6.1f}s  spectral match {score:.2f} {'ok' if ok else 'REJECTED'}")
     print(f"{hits} bites detected")
 
 def read_block(p, buf):
@@ -96,12 +141,23 @@ def read_block(p, buf):
         buf += c
     return np.frombuffer(buf[:BLOCK * 4], dtype=np.float32), buf[BLOCK * 4:]
 
+class _Tee:
+    """Mirror everything printed to fish.log (overwritten per start) so a run can be reviewed afterwards."""
+    def __init__(self, stream, path):
+        self.s, self.f = stream, open(path, "w", buffering=1)
+    def write(self, t):
+        self.s.write(t); self.f.write(t)
+    def flush(self):
+        self.s.flush(); self.f.flush()
+
 def main():
+    if "--replay" not in sys.argv:
+        sys.stdout = _Tee(sys.stdout, f"{HERE}/fish.log")
     dry = "--dry" in sys.argv
     if "--replay" in sys.argv:
         return replay(sys.argv[sys.argv.index("--replay") + 1])
     if "--key-test" in sys.argv:
-        print("Sending '#' straight to WoW (whichever window is in front) ..."); press(1); return
+        print("Sending the fishing key straight to WoW (whichever window is in front) ..."); press(1); return
     p = subprocess.Popen([f"{HERE}/audiotap", wow_pid()], stdout=subprocess.PIPE, bufsize=0)
     import select
     parent = os.getppid()          # if the parent (window app / terminal) goes away, stop as well
@@ -148,16 +204,23 @@ def main():
         check_env(force=True)
         press(n)
 
+    sample_dir, raw = None, None
+    if DEBUG_SAMPLES:
+        sample_dir = f"{HERE}/samples_run/{time.strftime('%Y%m%d_%H%M%S')}"
+        os.makedirs(sample_dir, exist_ok=True)
+        raw = open(f"{sample_dir}/full.raw", "wb")
+        print(f"Debug mode: recording to {sample_dir}", flush=True)
+
     def nxt():
         nonlocal buf, total
         check_env()
         blk, buf = read_block(p, buf)
         ring.append(blk); total += 1
+        if raw: raw.write(blk.tobytes())
         return blk
 
     def drain_for(seconds):
         """Keep reading audio while waiting so the pipe does not back up."""
-        nonlocal buf
         end = time.time() + seconds
         while time.time() < end:
             nxt()
@@ -192,20 +255,29 @@ def main():
                             if SUSTAIN_FROM <= (k + 1) * 0.02 < SUSTAIN_TO:
                                 tail.append(float(np.sqrt((b.astype(np.float64) ** 2).mean())))
                         sustain = sum(tail) / len(tail) if tail else 1.0
-                        if peak < CONFIRM_RMS:
-                            print(f"[{time.strftime('%H:%M:%S')}] Too quiet (level {peak:.3f}) - another player's bite? ignored", flush=True)
+                        score, is_bite, clip = 1.0, True, None
+                        if SPECTRAL_CHECK:
+                            blocks = list(ring)
+                            i0 = len(blocks) - (total - trig) - 1 - 10          # 0.2 s before the trigger
+                            clip = np.concatenate(blocks[max(0, i0):i0 + 40])   # ... to 0.6 s after it
+                            score, is_bite = matcher.classify(clip)
+                        reason = ("quiet" if peak < CONFIRM_RMS else "short" if SUSTAIN_RMS > 0 and sustain < SUSTAIN_RMS
+                                  else "wrong" if not is_bite else "bite")
+                        if sample_dir and clip is not None:   # debug mode: keep every candidate
+                            with wave.open(f"{sample_dir}/{reason}_{time.strftime('%H%M%S')}_lvl{peak:.3f}_sp{score:.2f}.wav", "wb") as w:
+                                w.setnchannels(1); w.setsampwidth(2); w.setframerate(SR)
+                                w.writeframes((np.clip(clip, -1, 1) * 32767).astype(np.int16).tobytes())
+                        if reason != "bite":
+                            msg = {"quiet": f"Too quiet (level {peak:.3f}) - another player's bite?",
+                                   "short": f"Too short (sustain level {sustain:.4f}) - menu/bag?",
+                                   "wrong": "Wrong sound - not a bite?"}[reason]
+                            print(f"[{time.strftime('%H:%M:%S')}] {msg} ignored (spectral match {score:.2f})", flush=True)
                             ignored += 1
                             if ignored >= MAX_IGNORED:
                                 sys.exit("ERROR: Too many false bites in a row")
-                            drain_for(4.0)       # let the sound fade out
+                            drain_for(4.0 if reason == "quiet" else 3.0)   # let the sound fade out
                             continue
-                        if SUSTAIN_RMS > 0 and sustain < SUSTAIN_RMS:
-                            print(f"[{time.strftime('%H:%M:%S')}] Too short (sustain level {sustain:.4f}) - menu/bag? ignored", flush=True)
-                            ignored += 1
-                            if ignored >= MAX_IGNORED:
-                                sys.exit("ERROR: Too many false bites in a row")
-                            drain_for(3.0)
-                            continue
+                        print(f"   spectral match {score:.2f}", flush=True)
                     print(f"[{time.strftime('%H:%M:%S')}] BITE after {time.time()-t_cast:.1f}s (level {peak:.3f})")
                     timeouts = 0; ignored = 0; state = "REEL"
                 elif time.time() - t_cast > BITE_TIMEOUT:
@@ -232,5 +304,9 @@ def main():
         print(f"\nStopped. {catches} bites handled.")
     finally:
         p.terminate()
+        if raw: raw.close()
 
+if "--defaults" in sys.argv:      # for the window app's settings dialog
+    print(json.dumps(DEFAULTS)); sys.exit(0)
+sounds.ensure_sounds()
 main()

@@ -1,12 +1,16 @@
-"""Sound matching: compares the spectral shape of a loud event with the known
-bite templates (templates.npy). Currently not used by fish.py's detection."""
+"""Sound matching: compares the spectral shape (frequency distribution, independent of
+loudness) of a loud event with known bite sounds:
+  - the game's own bite sounds (assets/sounds/bite/*.ogg)
+  - bite recordings from real play (templates.npy)
+and with sounds that must NOT trigger (fishing/fishcast.ogg, fishing/fishreelin.ogg)."""
 import os
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SR = 48000
-EDGES = np.geomspace(100, 12000, 41)      # 40 logarithmic bands
+EDGES = np.geomspace(100, 10000, 41)      # 40 logarithmic bands (the game files are 22 kHz -> up to 10 kHz)
 TEMPLATES = f"{HERE}/templates.npy"
+SPECTRAL_MIN = 0.85    # minimum similarity to a bite sound
 
 def feature(x):
     """Spectral shape of a clip (dB per band, mean removed)."""
@@ -30,6 +34,50 @@ def similarity(x, templates=None):
         return 1.0
     f = feature(x)
     return max(cos(f, v) for v in t)
+
+_refs = None
+
+def _load_ogg(path, win=0.8):
+    import soundfile as sf
+    d, sr = sf.read(path, dtype="float32")
+    if d.ndim > 1:
+        d = d.mean(axis=1)
+    x = np.interp(np.linspace(0, len(d) - 1, int(len(d) * SR / sr)), np.arange(len(d)), d).astype(np.float32)
+    L = int(win * SR)
+    if len(x) <= L:
+        return feature(np.pad(x, (0, L - len(x))))
+    i = int(np.convolve(x ** 2, np.ones(L), "valid").argmax())     # loudest 0.8 s
+    return feature(x[i:i + L])
+
+def references():
+    """(bite features, reject features); loaded once. Missing files/soundfile -> that part is empty."""
+    global _refs
+    if _refs is None:
+        bite, reject = [], []
+        try:
+            import glob
+            snd = f"{HERE}/assets/sounds"
+            for f in sorted(glob.glob(f"{snd}/bite/*.ogg")) :
+                if os.path.exists(f): bite.append(_load_ogg(f))
+            for n in ("fishcast", "fishreelin"):
+                f = f"{snd}/fishing/{n}.ogg"
+                if os.path.exists(f): reject.append(_load_ogg(f))
+        except Exception as e:
+            print(f"WARNING: game sounds not usable for the audio comparison: {e}", flush=True)
+        bite += list(load())
+        _refs = (bite, reject)
+    return _refs
+
+def classify(x):
+    """Returns (score, is_bite). score = best similarity (0..1) to a bite sound; is_bite also requires
+    the clip to be closer to a bite than to the cast/reel-in sounds. No references -> always True."""
+    bite, reject = references()
+    if not bite:
+        return 1.0, True
+    f = feature(x)
+    score = max(cos(f, v) for v in bite)
+    worst = max((cos(f, v) for v in reject), default=-1.0)
+    return score, score >= SPECTRAL_MIN and score >= worst
 
 def add_template(x):
     t = load()

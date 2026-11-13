@@ -56,7 +56,7 @@ final class Tile: NSView {
     required init?(coder: NSCoder) { fatalError() }
 }
 
-final class Panel: NSObject, NSApplicationDelegate {
+final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var window: NSWindow!
     let dot = NSView()
     let statusLabel = label("Stopped", size: 13, weight: .medium, color: .secondaryLabelColor)
@@ -67,6 +67,8 @@ final class Panel: NSObject, NSApplicationDelegate {
     let hintLabel = label("Do not minimize WoW", size: 10, color: .quaternaryLabelColor)
     let button = NSButton(title: "", target: nil, action: nil)
     let resetButton = NSButton(title: "", target: nil, action: nil)
+    let gearButton = NSButton(title: "", target: nil, action: nil)
+    let settings = SettingsController()
 
     var proc: Process?
     var permTimer: Timer?
@@ -90,6 +92,7 @@ final class Panel: NSObject, NSApplicationDelegate {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 280, height: 304),
                           styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
                           backing: .buffered, defer: false)
+        window.delegate = self
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isMovableByWindowBackground = true
@@ -124,7 +127,16 @@ final class Panel: NSObject, NSApplicationDelegate {
         resetButton.translatesAutoresizingMaskIntoConstraints = false
         resetButton.target = self; resetButton.action = #selector(resetCounters)
 
-        for v in [dot, title, statusLabel, resetButton, bigCount, bigCaption, timeoutTile, timeTile, button, hintLabel] as [NSView] {
+        gearButton.isBordered = false
+        gearButton.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "Settings")
+        gearButton.imagePosition = .imageOnly
+        gearButton.contentTintColor = .secondaryLabelColor
+        gearButton.toolTip = "Settings"
+        gearButton.translatesAutoresizingMaskIntoConstraints = false
+        gearButton.target = self; gearButton.action = #selector(openSettings)
+        settings.onSaved = { [weak self] in self?.flashHint("Settings saved – used from the next start") }
+
+        for v in [dot, title, statusLabel, resetButton, gearButton, bigCount, bigCaption, timeoutTile, timeTile, button, hintLabel] as [NSView] {
             fx.addSubview(v)
         }
         let pad: CGFloat = 18
@@ -138,7 +150,10 @@ final class Panel: NSObject, NSApplicationDelegate {
             statusLabel.centerYAnchor.constraint(equalTo: dot.centerYAnchor),
             statusLabel.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: 8),
             statusLabel.trailingAnchor.constraint(equalTo: resetButton.leadingAnchor, constant: -8),
-            resetButton.trailingAnchor.constraint(equalTo: fx.trailingAnchor, constant: -pad),
+            gearButton.trailingAnchor.constraint(equalTo: fx.trailingAnchor, constant: -pad),
+            gearButton.centerYAnchor.constraint(equalTo: dot.centerYAnchor),
+            gearButton.widthAnchor.constraint(equalToConstant: 24), gearButton.heightAnchor.constraint(equalToConstant: 24),
+            resetButton.trailingAnchor.constraint(equalTo: gearButton.leadingAnchor, constant: -4),
             resetButton.centerYAnchor.constraint(equalTo: dot.centerYAnchor),
             resetButton.widthAnchor.constraint(equalToConstant: 24), resetButton.heightAnchor.constraint(equalToConstant: 24),
 
@@ -168,6 +183,7 @@ final class Panel: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
         _ = requirePermission(forStart: false)   // check the permission right at app start
+        if CommandLine.arguments.contains("--settings") { settings.show() }   // dev: open the settings window right away
         if UserDefaults.standard.bool(forKey: "autostart") {
             UserDefaults.standard.set(false, forKey: "autostart")
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.start() }
@@ -175,6 +191,11 @@ final class Panel: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
+
+    /// Closing the main window quits the app, including an open settings window.
+    func windowWillClose(_ n: Notification) {
+        if (n.object as? NSWindow) === window { settings.window?.close(); NSApp.terminate(nil) }
+    }
     func applicationWillTerminate(_ n: Notification) { stop() }
 
     var lastMood = Mood.idle
@@ -192,6 +213,14 @@ final class Panel: NSObject, NSApplicationDelegate {
         let p = NSMutableParagraphStyle(); p.alignment = .center
         button.attributedTitle = NSAttributedString(string: running ? "Stop" : "Start", attributes: [
             .font: NSFont.systemFont(ofSize: 14, weight: .semibold), .foregroundColor: NSColor.white, .paragraphStyle: p])
+    }
+
+    @objc func openSettings() { settings.show() }
+
+    /// Shows a short note in the hint line below the button, then restores it.
+    func flashHint(_ text: String) {
+        hintLabel.stringValue = text
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.hintLabel.stringValue = "Do not minimize WoW" }
     }
 
     @objc func resetCounters() {
@@ -292,9 +321,9 @@ final class Panel: NSObject, NSApplicationDelegate {
     func handle(_ l: String) {
         if l.contains("Casting") { setMood(.waiting, "Casting …") }
         else if l.contains("BITE after") {
-            setMood(.bite, "Bite! Reeling in …")
+            setMood(.bite, "Looting …")
         }
-        else if l.hasPrefix("reeled in") { catches += 1; setMood(.caught, "Reeled in") }
+        else if l.hasPrefix("reeled in") { catches += 1 }   // counter only; the status stays on "Looting …" until the next cast
         else if l.hasPrefix("Random pause:") {
             let secondsText = l.components(separatedBy: ":").dropFirst().joined(separator: ":").trimmingCharacters(in: .whitespaces)
             let seconds = Double(secondsText.replacingOccurrences(of: "s", with: "")) ?? 0
@@ -324,6 +353,355 @@ final class Panel: NSObject, NSApplicationDelegate {
             if remaining > 0 { statusLabel.stringValue = "Random pause · \(remaining) s" }
             else { pauseUntil = nil; setMood(.waiting, "Waiting for next cast …") }
         }
+    }
+}
+
+// MARK: - Settings window
+
+enum SettingKind { case double, int, bool, range, rangeInt, key }
+
+struct Setting {
+    let key: String, title: String, hint: String, kind: SettingKind
+    var unit = "", min = 0.0, max = Double.infinity
+}
+
+/// Sections of the settings window. Keys match fish.py (SETTING_KEYS); the defaults come from `fish.py --defaults`.
+let settingSections: [(String, [Setting])] = [
+    ("Keys", [
+        Setting(key: "KEYCODE", title: "Fishing key", hint: "The key that casts and reels in. Click, then press the key", kind: .key),
+    ]),
+    ("Timing", [
+        Setting(key: "REACT_DELAY", title: "Reaction time", hint: "After a bite. The check time of about 1.2 s counts towards it", kind: .range, unit: "s"),
+        Setting(key: "LOOT_WAIT", title: "Loot wait", hint: "Wait after reeling in until the loot is done", kind: .range, unit: "s"),
+        Setting(key: "RECAST_PAUSE", title: "Pause before next cast", hint: "Random pause between looting and the next cast", kind: .range, unit: "s"),
+        Setting(key: "BITE_TIMEOUT", title: "Bite timeout", hint: "No bite within this time: cast again", kind: .double, unit: "s"),
+        Setting(key: "RANDOM_PAUSE_EVERY", title: "Extra pause every", hint: "Extra pause after a random number of catches in this range", kind: .rangeInt, unit: "catches"),
+        Setting(key: "RANDOM_PAUSE_SECONDS", title: "Extra pause length", hint: "Length of the extra pause", kind: .range, unit: "s"),
+    ]),
+    ("Bite detection", [
+        Setting(key: "BITE_RMS", title: "Bite level", hint: "Loudness from which a sound counts as a bite candidate", kind: .double),
+        Setting(key: "BITE_WINDOW", title: "Level window", hint: "Averaging window of the bite level", kind: .double, unit: "s"),
+        Setting(key: "CONFIRM_RMS", title: "Confirm level", hint: "The level must rise this high, else \"too quiet\" (other players' bites)", kind: .double),
+        Setting(key: "CONFIRM_SECONDS", title: "Confirm window", hint: "Time window for the confirm level (0 = check off)", kind: .double, unit: "s"),
+        Setting(key: "SUSTAIN_FROM", title: "Sustain from", hint: "Start of the sustain check, after the trigger", kind: .double, unit: "s"),
+        Setting(key: "SUSTAIN_TO", title: "Sustain to", hint: "End of the sustain check, after the trigger", kind: .double, unit: "s"),
+        Setting(key: "SUSTAIN_RMS", title: "Sustain level", hint: "Level that must still be there in that window, else \"too short\" (0 = off)", kind: .double),
+        Setting(key: "SPECTRAL_CHECK", title: "Audio comparison", hint: "Also compare the frequencies with the game's bite sounds", kind: .bool),
+        Setting(key: "SPECTRAL_MIN", title: "Minimum similarity", hint: "0 to 1, higher = stricter", kind: .double, max: 1),
+    ]),
+    ("Safety", [
+        Setting(key: "MAX_TIMEOUTS", title: "Max timeouts in a row", hint: "Then the run stops", kind: .int, min: 1),
+        Setting(key: "MAX_IGNORED", title: "Max ignored sounds in a row", hint: "Too quiet / too short / wrong sound, then the run stops", kind: .int, min: 1),
+        Setting(key: "NO_AUDIO_TIMEOUT", title: "No-audio timeout", hint: "No audio from WoW for this long: the run stops", kind: .double, unit: "s", min: 1),
+        Setting(key: "ENV_CHECK_EVERY", title: "WoW check interval", hint: "How often to check that WoW runs and is visible", kind: .double, unit: "s", min: 0.5),
+        Setting(key: "NOT_VISIBLE_LIMIT", title: "Max \"not visible\" checks", hint: "In a row, then the run stops", kind: .int, min: 1),
+    ]),
+    ("Debug", [
+        Setting(key: "DEBUG_SAMPLES", title: "Record samples", hint: "Records the whole run and every bite candidate into samples_run/", kind: .bool),
+    ]),
+]
+
+final class FlippedView: NSView { override var isFlipped: Bool { true } }
+
+final class SettingsController: NSObject, NSWindowDelegate {
+    var window: NSWindow?
+    var fields: [String: [NSTextField]] = [:]
+    var switches: [String: NSSwitch] = [:]
+    var defaults: [String: Any] = [:]
+    let message = label("", size: 12, color: .systemRed)
+    var onSaved: (() -> Void)?
+    var keyCodes: [String: Int] = [:], keyNames: [String: String] = [:]   // per key field: code + display name (name only known when picked here)
+    var keyButtons: [String: NSButton] = [:]
+    var keyMonitor: Any?
+    var settingsPath: String { "\(here)/settings.json" }
+
+    func show() {
+        if let w = window { w.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); return }
+        guard let d = loadDefaults() else {
+            let a = NSAlert(); a.messageText = "Settings could not be loaded"
+            a.informativeText = "Running fish.py --defaults failed. Is the Python environment (.venv) set up?"
+            a.runModal(); return
+        }
+        defaults = d
+        build()
+    }
+
+    /// The defaults live in fish.py only (single source); fish.py prints them as JSON.
+    func loadDefaults() -> [String: Any]? {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "\(here)/.venv/bin/python")
+        p.arguments = ["\(here)/fish.py", "--defaults"]
+        p.currentDirectoryURL = URL(fileURLWithPath: here)
+        let pipe = Pipe(); p.standardOutput = pipe; p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return nil }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
+        guard let text = String(data: data, encoding: .utf8),
+              let line = text.split(separator: "\n").last(where: { $0.hasPrefix("{") }),
+              let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { return nil }
+        return obj
+    }
+
+    func savedValues() -> [String: Any] {
+        guard let d = try? Data(contentsOf: URL(fileURLWithPath: settingsPath)),
+              let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return [:] }
+        return o
+    }
+
+    func fmt(_ v: Double) -> String { v == v.rounded() && abs(v) < 1e9 ? String(Int(v)) : String(v) }
+    func num(_ v: Any?) -> Double? { (v as? NSNumber)?.doubleValue }
+
+    func texts(for s: Setting, from values: [String: Any]) -> [String] {
+        switch s.kind {
+        case .range, .rangeInt:
+            let a = (values[s.key] as? [Any]) ?? []
+            return a.count == 2 ? a.map { fmt(num($0) ?? 0) } : ["", ""]
+        default: return [fmt(num(values[s.key]) ?? 0)]
+        }
+    }
+
+    func build() {
+        fields = [:]; switches = [:]
+        let current = defaults.merging(savedValues()) { _, saved in saved }
+        keyButtons = [:]
+        keyCodes["KEYCODE"] = Int(num(current["KEYCODE"]) ?? 42)
+        keyNames["KEYCODE"] = current["KEY_NAME"] as? String ?? ""
+        stopKeyCapture()
+
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 580, height: 700),
+                         styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        w.title = "Settings"
+        w.appearance = NSAppearance(named: .darkAqua)
+        w.isReleasedWhenClosed = false
+        w.delegate = self
+        window = w
+        let root = NSView(); w.contentView = root
+
+        // Scrollable list of sections
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true; scroll.drawsBackground = false; scroll.borderType = .noBorder
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        let doc = FlippedView(); doc.translatesAutoresizingMaskIntoConstraints = false
+        let stack = NSStackView(); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 0
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        doc.addSubview(stack)
+        scroll.documentView = doc
+        NSLayoutConstraint.activate([
+            doc.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            doc.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            doc.trailingAnchor.constraint(equalTo: scroll.contentView.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: doc.topAnchor, constant: 8),
+            stack.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -16),
+            stack.leadingAnchor.constraint(equalTo: doc.leadingAnchor, constant: 24),
+            stack.trailingAnchor.constraint(equalTo: doc.trailingAnchor, constant: -24),
+        ])
+        for (name, items) in settingSections {
+            let header = label(name.uppercased(), size: 11, weight: .semibold, color: .secondaryLabelColor)
+            stack.addArrangedSubview(header)
+            stack.setCustomSpacing(8, after: header)
+            for (i, s) in items.enumerated() {
+                let r = row(s, current: current)
+                stack.addArrangedSubview(r)
+                r.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+                if i < items.count - 1 {
+                    let sep = NSBox(); sep.boxType = .separator; sep.translatesAutoresizingMaskIntoConstraints = false
+                    stack.addArrangedSubview(sep)
+                    sep.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+                }
+            }
+            if let last = stack.arrangedSubviews.last { stack.setCustomSpacing(26, after: last) }
+        }
+
+        // Bottom bar
+        let bar = NSView(); bar.translatesAutoresizingMaskIntoConstraints = false
+        let line = NSBox(); line.boxType = .separator; line.translatesAutoresizingMaskIntoConstraints = false
+        let defaultsBtn = NSButton(title: "Restore defaults", target: self, action: #selector(restoreDefaults))
+        let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancelTapped))
+        cancel.keyEquivalent = "\u{1b}"
+        let save = NSButton(title: "Save", target: self, action: #selector(saveTapped))
+        save.keyEquivalent = "\r"; save.bezelStyle = .rounded
+        message.lineBreakMode = .byTruncatingTail
+        for v in [defaultsBtn, cancel, save, message, line] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = false; bar.addSubview(v)
+        }
+        root.addSubview(scroll); root.addSubview(bar)
+        NSLayoutConstraint.activate([
+            bar.leadingAnchor.constraint(equalTo: root.leadingAnchor), bar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            bar.bottomAnchor.constraint(equalTo: root.bottomAnchor), bar.heightAnchor.constraint(equalToConstant: 84),
+            line.topAnchor.constraint(equalTo: bar.topAnchor),
+            line.leadingAnchor.constraint(equalTo: bar.leadingAnchor), line.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
+            message.topAnchor.constraint(equalTo: bar.topAnchor, constant: 12),
+            message.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 24),
+            message.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -24),
+            defaultsBtn.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 24),
+            defaultsBtn.bottomAnchor.constraint(equalTo: bar.bottomAnchor, constant: -16),
+            save.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -24),
+            save.centerYAnchor.constraint(equalTo: defaultsBtn.centerYAnchor), save.widthAnchor.constraint(equalToConstant: 84),
+            cancel.trailingAnchor.constraint(equalTo: save.leadingAnchor, constant: -8),
+            cancel.centerYAnchor.constraint(equalTo: defaultsBtn.centerYAnchor), cancel.widthAnchor.constraint(equalToConstant: 84),
+            scroll.topAnchor.constraint(equalTo: root.topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: bar.topAnchor),
+        ])
+        w.center()
+        w.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func row(_ s: Setting, current: [String: Any]) -> NSView {
+        let title = label(s.title, size: 13, weight: .medium)
+        let hint = label(s.hint, size: 11, color: .secondaryLabelColor)
+        hint.lineBreakMode = .byWordWrapping; hint.maximumNumberOfLines = 2
+        hint.preferredMaxLayoutWidth = 270
+        let text = NSStackView(views: [title, hint]); text.orientation = .vertical; text.alignment = .leading; text.spacing = 2
+        text.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        text.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(250), for: .horizontal)
+
+        let right = NSStackView(); right.orientation = .horizontal; right.spacing = 6; right.alignment = .centerY
+        if s.kind == .key {
+            let kb = NSButton(title: "", target: self, action: #selector(startKeyCapture(_:)))
+            kb.bezelStyle = .rounded; kb.identifier = NSUserInterfaceItemIdentifier(s.key)
+            kb.translatesAutoresizingMaskIntoConstraints = false
+            kb.widthAnchor.constraint(equalToConstant: 160).isActive = true
+            keyButtons[s.key] = kb
+            updateKeyButton(s.key)
+            right.addArrangedSubview(kb)
+        } else if s.kind == .bool {
+            let sw = NSSwitch(); sw.state = (current[s.key] as? Bool ?? false) ? .on : .off
+            switches[s.key] = sw
+            right.addArrangedSubview(sw)
+        } else {
+            var fs: [NSTextField] = []
+            for (i, t) in texts(for: s, from: current).enumerated() {
+                let tf = NSTextField(string: t)
+                tf.alignment = .right; tf.font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+                tf.translatesAutoresizingMaskIntoConstraints = false
+                tf.widthAnchor.constraint(equalToConstant: 64).isActive = true
+                if i == 1 { right.addArrangedSubview(label("–", size: 13, color: .secondaryLabelColor)) }
+                right.addArrangedSubview(tf); fs.append(tf)
+            }
+            fields[s.key] = fs
+            let unit = label(s.unit, size: 11, color: .secondaryLabelColor)
+            unit.translatesAutoresizingMaskIntoConstraints = false
+            unit.widthAnchor.constraint(equalToConstant: 46).isActive = true
+            right.addArrangedSubview(unit)
+        }
+        // Fixed-width, right-aligned column so all fields line up across rows
+        let spacer = NSView(); spacer.translatesAutoresizingMaskIntoConstraints = false
+        spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        right.insertArrangedSubview(spacer, at: 0)
+        right.translatesAutoresizingMaskIntoConstraints = false
+        right.widthAnchor.constraint(equalToConstant: 224).isActive = true
+        right.setContentHuggingPriority(NSLayoutConstraint.Priority(1000), for: .horizontal)
+        right.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1000), for: .horizontal)
+
+        let r = NSStackView(views: [text, right]); r.orientation = .horizontal; r.alignment = .centerY; r.spacing = 12
+        r.edgeInsets = NSEdgeInsets(top: 9, left: 0, bottom: 9, right: 0)
+        r.translatesAutoresizingMaskIntoConstraints = false
+        return r
+    }
+
+    func setMessage(_ s: String, ok: Bool = false) {
+        message.stringValue = s
+        message.textColor = ok ? .secondaryLabelColor : .systemRed
+    }
+
+    var capturingId: String?
+
+    func updateKeyButton(_ id: String) {
+        guard let b = keyButtons[id] else { return }
+        let code = keyCodes[id] ?? 42, name = keyNames[id] ?? ""
+        b.title = capturingId == id ? "Press a key …  (Esc: cancel)" : (name.isEmpty ? "Key \(code)" : "\(name)  (key \(code))")
+    }
+
+    /// Display name of a pressed key: printable character, or a name for the common special keys.
+    func keyDisplayName(_ e: NSEvent) -> String {
+        let special: [UInt16: String] = [36: "Return", 48: "Tab", 49: "Space", 51: "Delete", 71: "Clear", 76: "Enter",
+            123: "←", 124: "→", 125: "↓", 126: "↑", 122: "F1", 120: "F2", 99: "F3", 118: "F4", 96: "F5", 97: "F6",
+            98: "F7", 100: "F8", 101: "F9", 109: "F10", 103: "F11", 111: "F12"]
+        if let n = special[e.keyCode] { return n }
+        return (e.charactersIgnoringModifiers ?? "").uppercased()
+    }
+
+    @objc func startKeyCapture(_ sender: NSButton) {
+        stopKeyCapture()
+        guard let id = sender.identifier?.rawValue else { return }
+        capturingId = id
+        updateKeyButton(id)
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
+            guard let self = self else { return e }
+            if e.keyCode != 53 {                       // 53 = Esc: cancel, keep the old key
+                self.keyCodes[id] = Int(e.keyCode); self.keyNames[id] = self.keyDisplayName(e)
+            }
+            self.stopKeyCapture()
+            return nil                                  // swallow the key
+        }
+    }
+
+    func stopKeyCapture() {
+        if let m = keyMonitor { NSEvent.removeMonitor(m); keyMonitor = nil }
+        let id = capturingId; capturingId = nil
+        if let id = id { updateKeyButton(id) }
+    }
+
+    @objc func restoreDefaults() {
+        stopKeyCapture()
+        keyCodes["KEYCODE"] = Int(num(defaults["KEYCODE"]) ?? 42); keyNames["KEYCODE"] = ""
+        updateKeyButton("KEYCODE")
+        for (_, items) in settingSections {
+            for s in items {
+                if s.kind == .key { continue }
+                if s.kind == .bool { switches[s.key]?.state = (defaults[s.key] as? Bool ?? false) ? .on : .off; continue }
+                for (tf, t) in zip(fields[s.key] ?? [], texts(for: s, from: defaults)) { tf.stringValue = t }
+            }
+        }
+        setMessage("Defaults loaded. Press Save to apply them.", ok: true)
+    }
+
+    func windowWillClose(_ n: Notification) { stopKeyCapture() }   // never leave the key monitor running
+
+    @objc func cancelTapped() { stopKeyCapture(); window?.close() }
+
+    /// Validates every field; on error shows a message and puts the cursor in the field.
+    @objc func saveTapped() {
+        stopKeyCapture()
+        var out: [String: Any] = [:]
+        for (_, items) in settingSections {
+            for s in items {
+                if s.kind == .key { out[s.key] = keyCodes[s.key] ?? 42; out["KEY_NAME"] = keyNames[s.key] ?? ""; continue }
+                if s.kind == .bool { out[s.key] = switches[s.key]?.state == .on; continue }
+                let fs = fields[s.key] ?? []
+                var vals: [Double] = []
+                for tf in fs {
+                    let t = tf.stringValue.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
+                    guard let v = Double(t), v.isFinite else { return fail("\(s.title): \"\(tf.stringValue)\" is not a number", tf) }
+                    if (s.kind == .int || s.kind == .rangeInt), v != v.rounded() { return fail("\(s.title): whole numbers only", tf) }
+                    if v < s.min { return fail("\(s.title): must be at least \(fmt(s.min))", tf) }
+                    if v > s.max { return fail("\(s.title): must be at most \(fmt(s.max))", tf) }
+                    vals.append(v)
+                }
+                switch s.kind {
+                case .range, .rangeInt:
+                    if vals[0] > vals[1] { return fail("\(s.title): the first value must not be larger than the second", fs[0]) }
+                    out[s.key] = s.kind == .rangeInt ? vals.map { Int($0) } as [Int] : vals as [Double]
+                case .int: out[s.key] = Int(vals[0])
+                default: out[s.key] = vals[0]
+                }
+            }
+        }
+        if let a = out["SUSTAIN_FROM"] as? Double, let b = out["SUSTAIN_TO"] as? Double, a >= b {
+            return fail("Sustain from must be smaller than Sustain to", fields["SUSTAIN_FROM"]?.first)
+        }
+        do {
+            let data = try JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys])
+            try data.write(to: URL(fileURLWithPath: settingsPath), options: .atomic)
+        } catch { return fail("Could not save: \(error.localizedDescription)", nil) }
+        window?.close()
+        onSaved?()
+    }
+
+    func fail(_ text: String, _ tf: NSTextField?) {
+        setMessage(text)
+        if let tf = tf { window?.makeFirstResponder(tf) }
     }
 }
 

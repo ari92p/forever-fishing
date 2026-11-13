@@ -11,7 +11,7 @@ presses a key to reel in and cast again. A mini window shows status and counters
 - macOS 14.2 or newer (Core Audio process tap)
 - Xcode Command Line Tools (`xcode-select --install`)
 - Python 3 with `numpy`
-- In WoW: a key bound to "cast / reel in" (the default in the code is `#` on a German keyboard) and sound on
+- In WoW: a key bound to "cast / reel in" (the default key code is `#` on a German keyboard, changeable in the settings) and sound on
   (other sounds may be muted, the fishing sounds must not be)
 
 ## Install
@@ -45,6 +45,9 @@ It also runs without the app, in a terminal:
 - `audiotap.swift` taps the audio of WoW only (Core Audio process tap) and outputs it as Float32 mono.
 - `fish.py` analyzes the loudness: a bite is a loud, sustained sound. Short sounds (menu, bags) and quiet
   bites of other players are ignored.
+- `matcher.py` adds an audio comparison: the frequency distribution of the sound must match the game's bite
+  sounds (`assets/sounds/`, downloaded by `sounds.py`) and recorded bites (`templates.npy`), and not the
+  cast/reel-in sounds. Both checks (loudness and spectrum) must pass. Switch off with `SPECTRAL_CHECK` in `fish.py`.
 - `keypress.swift` sends the key straight to the WoW process, even when another window is in front, and
   checks the permission and whether WoW is visible.
 - `FishingPanel.swift` is the window; it runs `fish.py` in the background and reads its output.
@@ -52,11 +55,12 @@ It also runs without the app, in a terminal:
 The loop stops by itself when WoW closes or is not visible, when audio stops arriving, after too many
 timeouts or false bites in a row, or when a permission is missing.
 
-## Configuration
+## Settings
 
-At the top of [`fish.py`](fish.py): the key (`KEYCODE`), the bite thresholds (`BITE_RMS`, `CONFIRM_RMS`,
-`SUSTAIN_RMS`), wait times and abort limits. The thresholds were tuned on the author's own recordings and
+The gear button in the window opens the settings: fishing key, timing, bite detection, safety limits and a debug
+mode. Saved values go to `settings.json` (not in git) and apply from the next start; the defaults are at the top of
+[`fish.py`](fish.py) (`fish.py --defaults` prints them). The thresholds were tuned on the author's own recordings and
 may need adjusting for a different sound setup.
 
-To measure your own values: `.venv/bin/python record.py 0.005` records WoW's audio and saves loud events
-as WAV clips (folder `samples_…`, not part of the repo).
+Debug mode records the whole run (`full.raw`) and every bite candidate as a WAV clip into `samples_run/<time>/`
+(not part of the repo). To record by hand instead: `.venv/bin/python record.py 0.005`.
