@@ -27,8 +27,9 @@ For a custom icon, put an image at `assets/icon_source.png` and run `./build_app
 
 ## Usage
 
-1. Open `Forever Fishing.app`. On first use macOS asks for **Accessibility** (to send the key) and, when the loop
-   starts, for **Audio capture** (to read WoW's sound). Allow both.
+1. Open `Forever Fishing.app`. On first use macOS asks for **Accessibility** (to send the key), for **Notifications**
+   (to tell you when the loop stops) and, when the loop starts, for **Audio capture** (to read WoW's sound). Allow all.
+   At every start the app checks the game sounds and downloads missing ones; **Start** is enabled when they are there.
 2. Start WoW and keep its window visible (do not minimize it or move it to another desktop).
 3. Press **Start** in the app. ⌘Q quits the app and the loop. The arrow at the top right resets the counters.
 
@@ -52,7 +53,7 @@ It also runs without the app, in a terminal:
   checks the permission and whether WoW is visible.
 - `FishingPanel.swift` is the window; it runs `fish.py` in the background and reads its output.
 
-The loop stops by itself when WoW closes or is not visible, when audio stops arriving, after too many
+The loop stops by itself (and the app shows a macOS notification) when WoW closes or is not visible, when audio stops arriving, after too many
 timeouts or false bites in a row, or when a permission is missing.
 
 ## Settings

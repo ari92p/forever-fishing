@@ -1,5 +1,6 @@
 // Mini window: start/stop for fish.py, shows status and counters.
 import Cocoa
+import UserNotifications
 
 /// Project folder: stored in Resources/project_path when the app is built, otherwise the folder of the executable.
 let here: String = {
@@ -56,7 +57,7 @@ final class Tile: NSView {
     required init?(coder: NSCoder) { fatalError() }
 }
 
-final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate {
     var window: NSWindow!
     let dot = NSView()
     let statusLabel = label("Stopped", size: 13, weight: .medium, color: .secondaryLabelColor)
@@ -79,6 +80,8 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var pauseUntil: Date?
     var timer: Timer?
     var pending = ""
+    var soundsReady = false, soundProc: Process?, autostartPending = false
+    var userStopped = false, stopNotified = false
 
     func applicationDidFinishLaunching(_ n: Notification) {
         let mainMenu = NSMenu()
@@ -184,10 +187,74 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate {
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
         _ = requirePermission(forStart: false)   // check the permission right at app start
         if CommandLine.arguments.contains("--settings") { settings.show() }   // dev: open the settings window right away
+        let nc = UNUserNotificationCenter.current()
+        nc.delegate = self
+        nc.requestAuthorization(options: [.alert, .sound]) { _, _ in }
         if UserDefaults.standard.bool(forKey: "autostart") {
             UserDefaults.standard.set(false, forKey: "autostart")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.start() }
+            autostartPending = true            // starts as soon as the sounds are there
         }
+        checkSounds()
+    }
+
+    // MARK: Game sounds (the Start button waits until they are there)
+
+    /// Runs sounds.py (downloads missing files, quick when everything is present). Start stays disabled until it succeeds.
+    func checkSounds() {
+        guard soundProc == nil else { return }
+        soundsReady = false
+        button.isEnabled = false
+        styleButton(running: false, title: "Preparing …", color: .systemGray)
+        setMood(.waiting, "Checking game sounds …")
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "\(here)/.venv/bin/python")
+        p.arguments = ["-u", "\(here)/sounds.py"]
+        p.currentDirectoryURL = URL(fileURLWithPath: here)
+        let pipe = Pipe(); p.standardOutput = pipe; p.standardError = pipe
+        var downloads = 0
+        pipe.fileHandleForReading.readabilityHandler = { [weak self] h in
+            let d = h.availableData
+            guard !d.isEmpty, let s = String(data: d, encoding: .utf8) else { return }
+            downloads += s.components(separatedBy: "\n").filter { $0.hasPrefix("Downloading") }.count
+            let n = downloads
+            DispatchQueue.main.async { self?.setMood(.waiting, "Downloading game sounds (\(n)) …") }
+        }
+        p.terminationHandler = { [weak self] proc in
+            DispatchQueue.main.async {
+                pipe.fileHandleForReading.readabilityHandler = nil
+                guard let s = self else { return }
+                s.soundProc = nil
+                s.button.isEnabled = true
+                if proc.terminationStatus == 0 {
+                    s.soundsReady = true
+                    s.styleButton(running: false)
+                    s.setMood(.idle, "Stopped")
+                    if s.autostartPending { s.autostartPending = false; s.start() }
+                } else {
+                    s.styleButton(running: false, title: "Retry download", color: .systemOrange)
+                    s.setMood(.error, "Sound download failed – check your internet connection")
+                }
+            }
+        }
+        do { try p.run(); soundProc = p } catch {
+            button.isEnabled = true
+            styleButton(running: false, title: "Retry download", color: .systemOrange)
+            setMood(.error, "Error: \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: Notifications
+
+    func notify(_ title: String, _ body: String) {
+        let c = UNMutableNotificationContent()
+        c.title = title; c.body = body; c.sound = .default
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil))
+    }
+
+    /// Also show the banner while the app is in front.
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .sound])
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
@@ -207,11 +274,11 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate {
         statusLabel.textColor = m == .idle ? .secondaryLabelColor : .labelColor
     }
 
-    func styleButton(running: Bool) {
-        let c: NSColor = running ? .systemRed : .systemGreen
+    func styleButton(running: Bool, title: String? = nil, color: NSColor? = nil) {
+        let c: NSColor = color ?? (running ? .systemRed : .systemGreen)
         button.layer?.backgroundColor = c.withAlphaComponent(0.85).cgColor
         let p = NSMutableParagraphStyle(); p.alignment = .center
-        button.attributedTitle = NSAttributedString(string: running ? "Stop" : "Start", attributes: [
+        button.attributedTitle = NSAttributedString(string: title ?? (running ? "Stop" : "Start"), attributes: [
             .font: NSFont.systemFont(ofSize: 14, weight: .semibold), .foregroundColor: NSColor.white, .paragraphStyle: p])
     }
 
@@ -230,9 +297,14 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate {
         update()
     }
 
-    @objc func toggle() { proc == nil ? start() : stop() }
+    @objc func toggle() {
+        if !soundsReady { checkSounds(); return }     // "Retry download"
+        proc == nil ? start() : stop()
+    }
 
     func start() {
+        if !soundsReady { return }
+        userStopped = false; stopNotified = false
         // Fail-safe: without the Accessibility permission key presses are silently dropped -> do not start at all
         if !requirePermission(forStart: true) { return }
         update()   // counters and runtime persist across stop/start
@@ -255,7 +327,10 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 if let st = s.startTime { s.accumulated += Date().timeIntervalSince(st) }
                 s.startTime = nil
                 s.styleButton(running: false)
-                if s.lastMood != .error { s.setMood(.idle, "Stopped") }
+                if s.lastMood != .error {
+                    s.setMood(.idle, "Stopped")
+                    if !s.userStopped && !s.stopNotified { s.stopNotified = true; s.notify("Forever Fishing stopped", "The loop ended unexpectedly.") }
+                }
             }
         }
         do { try p.run() } catch { setMood(.error, "Error: \(error.localizedDescription)"); return }
@@ -307,6 +382,7 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func stop() {
         guard let p = proc else { return }
+        userStopped = true
         kill(p.processIdentifier, SIGINT)
     }
 
@@ -334,7 +410,9 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate {
         else if l.hasPrefix("Audio ok") { setMood(.waiting, "Audio ok") }
         else if l.hasPrefix("Starting") || l.hasPrefix("Waiting for bite") { setMood(.waiting, "Waiting for bite …") }
         else if l.hasPrefix("ERROR") || l.contains("Traceback") {
-            setMood(.error, "Stopped: " + (l.hasPrefix("ERROR: ") ? String(l.dropFirst(7)) : l))
+            let reason = l.hasPrefix("ERROR: ") ? String(l.dropFirst(7)) : l
+            setMood(.error, "Stopped: " + reason)
+            if !stopNotified { stopNotified = true; notify("Forever Fishing stopped", reason) }
         }
         update()
     }

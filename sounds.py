@@ -19,7 +19,7 @@ SOUNDS = {
 }
 
 
-def ensure_sounds(log=print):
+def ensure_sounds(log=lambda m: print(m, flush=True)):
     """Download missing sound files. Returns True if all files are present afterwards."""
     ok = True
     for rel, fid in SOUNDS.items():
