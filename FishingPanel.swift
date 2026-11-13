@@ -57,6 +57,89 @@ final class Tile: NSView {
     required init?(coder: NSCoder) { fatalError() }
 }
 
+import Carbon.HIToolbox
+
+/// settings.json (shared with fish.py): the fishing key lives in the main window, the rest in the settings window.
+let settingsPath = "\(here)/settings.json"
+func readSettingsFile() -> [String: Any] {
+    guard let d = try? Data(contentsOf: URL(fileURLWithPath: settingsPath)),
+          let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return [:] }
+    return o
+}
+func writeSettingsFile(_ o: [String: Any]) {
+    if let d = try? JSONSerialization.data(withJSONObject: o, options: [.prettyPrinted, .sortedKeys]) {
+        try? d.write(to: URL(fileURLWithPath: settingsPath), options: .atomic)
+    }
+}
+
+/// Display name of a key code: special keys by name, everything else as the current keyboard layout prints it.
+func keyName(forCode code: Int) -> String {
+    let special: [Int: String] = [36: "Return", 48: "Tab", 49: "Space", 51: "Delete", 71: "Clear", 76: "Enter",
+        123: "←", 124: "→", 125: "↓", 126: "↑", 122: "F1", 120: "F2", 99: "F3", 118: "F4", 96: "F5", 97: "F6",
+        98: "F7", 100: "F8", 101: "F9", 109: "F10", 103: "F11", 111: "F12"]
+    if let n = special[code] { return n }
+    if let src = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+       let ptr = TISGetInputSourceProperty(src, kTISPropertyUnicodeKeyLayoutData) {
+        let data = unsafeBitCast(ptr, to: CFData.self)
+        let layout = unsafeBitCast(CFDataGetBytePtr(data), to: UnsafePointer<UCKeyboardLayout>.self)
+        var dead: UInt32 = 0, len = 0
+        var chars = [UniChar](repeating: 0, count: 4)
+        let r = UCKeyTranslate(layout, UInt16(code), UInt16(kUCKeyActionDisplay), 0, UInt32(LMGetKbdType()),
+                               OptionBits(kUCKeyTranslateNoDeadKeysBit), &dead, 4, &len, &chars)
+        if r == noErr, len > 0 { return String(utf16CodeUnits: chars, count: len).uppercased() }
+    }
+    return "Key \(code)"
+}
+
+/// Clickable tile in the main window: "FISHING-KEY" caption and the key in big type; click = pick a new key.
+final class KeyTile: NSView {
+    let caption = label("FISHING-KEY", size: 10, weight: .semibold, color: .tertiaryLabelColor)
+    let value = label("#", size: 60, weight: .bold, rounded: true)
+    let hint = label("Esc: cancel", size: 10, weight: .semibold, color: .secondaryLabelColor)
+    var onClick: (() -> Void)?
+    var locked = false { didSet { alphaValue = locked ? 0.45 : 1 } }
+    private var hovering = false { didSet { refresh() } }
+    private(set) var capturing = false { didSet { refresh() } }
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true; layer?.cornerRadius = 10
+        translatesAutoresizingMaskIntoConstraints = false
+        for v in [caption, value, hint] { addSubview(v); v.alignment = .right }
+        hint.isHidden = true
+        NSLayoutConstraint.activate([
+            caption.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            caption.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            value.topAnchor.constraint(equalTo: caption.bottomAnchor, constant: 0),
+            value.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            value.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 8),
+            hint.topAnchor.constraint(equalTo: value.bottomAnchor, constant: -4),
+            hint.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+        ])
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func setKey(_ name: String) {
+        value.stringValue = name
+        value.font = NSFont.systemFont(ofSize: name.count <= 1 ? 60 : name.count <= 5 ? 30 : 22, weight: .bold)
+        if let d = value.font?.fontDescriptor.withDesign(.rounded), let f = NSFont(descriptor: d, size: value.font!.pointSize) { value.font = f }
+    }
+    func setCapturing(_ on: Bool) {
+        capturing = on
+        hint.isHidden = !on
+        if on { value.stringValue = "Press a key …"; value.font = NSFont.systemFont(ofSize: 14, weight: .semibold) }
+    }
+    func refresh() {
+        layer?.backgroundColor = (capturing ? NSColor.systemBlue.withAlphaComponent(0.2)
+                                  : hovering && !locked ? NSColor.white.withAlphaComponent(0.07) : NSColor.clear).cgColor
+    }
+    override func mouseEntered(with e: NSEvent) { hovering = true }
+    override func mouseExited(with e: NSEvent) { hovering = false }
+    override func mouseDown(with e: NSEvent) { if !locked { onClick?() } }
+    override func resetCursorRects() { if !locked { addCursorRect(bounds, cursor: .pointingHand) } }
+}
+
 final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate {
     var window: NSWindow!
     let dot = NSView()
@@ -69,6 +152,8 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
     let button = NSButton(title: "", target: nil, action: nil)
     let resetButton = NSButton(title: "", target: nil, action: nil)
     let gearButton = NSButton(title: "", target: nil, action: nil)
+    let keyTile = KeyTile()
+    var keyCode = 42, keyMonitor: Any?
     let settings = SettingsController()
 
     var proc: Process?
@@ -139,7 +224,7 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
         gearButton.target = self; gearButton.action = #selector(openSettings)
         settings.onSaved = { [weak self] in self?.flashHint("Settings saved – used from the next start") }
 
-        for v in [dot, title, statusLabel, resetButton, gearButton, bigCount, bigCaption, timeoutTile, timeTile, button, hintLabel] as [NSView] {
+        for v in [dot, title, statusLabel, resetButton, gearButton, keyTile, bigCount, bigCaption, timeoutTile, timeTile, button, hintLabel] as [NSView] {
             fx.addSubview(v)
         }
         let pad: CGFloat = 18
@@ -162,6 +247,9 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
 
             bigCount.topAnchor.constraint(equalTo: dot.bottomAnchor, constant: 8),
             bigCount.leadingAnchor.constraint(equalTo: fx.leadingAnchor, constant: pad - 2),
+            keyTile.topAnchor.constraint(equalTo: bigCount.topAnchor, constant: 2),
+            keyTile.trailingAnchor.constraint(equalTo: fx.trailingAnchor, constant: -pad),
+            keyTile.widthAnchor.constraint(equalTo: timeTile.widthAnchor),
             bigCaption.topAnchor.constraint(equalTo: bigCount.bottomAnchor, constant: -6),
             bigCaption.leadingAnchor.constraint(equalTo: fx.leadingAnchor, constant: pad),
 
@@ -180,6 +268,9 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
             hintLabel.centerXAnchor.constraint(equalTo: fx.centerXAnchor),
             hintLabel.topAnchor.constraint(equalTo: button.bottomAnchor, constant: 10),
         ])
+        keyCode = (readSettingsFile()["KEYCODE"] as? NSNumber)?.intValue ?? 42
+        keyTile.setKey(keyName(forCode: keyCode))
+        keyTile.onClick = { [weak self] in self?.startKeyCapture() }
         setMood(.idle, "Stopped")
         styleButton(running: false)
         window.makeKeyAndOrderFront(nil)
@@ -282,6 +373,29 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
             .font: NSFont.systemFont(ofSize: 14, weight: .semibold), .foregroundColor: NSColor.white, .paragraphStyle: p])
     }
 
+    // MARK: Fishing key (tile in the main window)
+
+    func startKeyCapture() {
+        if proc != nil || keyMonitor != nil { return }
+        keyTile.setCapturing(true)
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
+            guard let self = self else { return e }
+            if e.keyCode != 53 {                                   // 53 = Esc: cancel, keep the old key
+                self.keyCode = Int(e.keyCode)
+                var o = readSettingsFile(); o["KEYCODE"] = self.keyCode; o.removeValue(forKey: "KEY_NAME")
+                writeSettingsFile(o)
+            }
+            self.stopKeyCapture()
+            return nil                                              // swallow the key
+        }
+    }
+
+    func stopKeyCapture() {
+        if let m = keyMonitor { NSEvent.removeMonitor(m); keyMonitor = nil }
+        keyTile.setCapturing(false)
+        keyTile.setKey(keyName(forCode: keyCode))
+    }
+
     @objc func openSettings() { settings.show() }
 
     /// Shows a short note in the hint line below the button, then restores it.
@@ -305,6 +419,7 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
     func start() {
         if !soundsReady { return }
         userStopped = false; stopNotified = false
+        if keyMonitor != nil { stopKeyCapture() }
         // Fail-safe: without the Accessibility permission key presses are silently dropped -> do not start at all
         if !requirePermission(forStart: true) { return }
         update()   // counters and runtime persist across stop/start
@@ -326,6 +441,7 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
                 s.proc = nil
                 if let st = s.startTime { s.accumulated += Date().timeIntervalSince(st) }
                 s.startTime = nil
+                s.keyTile.locked = false; s.keyTile.window?.invalidateCursorRects(for: s.keyTile)
                 s.styleButton(running: false)
                 if s.lastMood != .error {
                     s.setMood(.idle, "Stopped")
@@ -335,6 +451,7 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
         }
         do { try p.run() } catch { setMood(.error, "Error: \(error.localizedDescription)"); return }
         proc = p; startTime = Date()
+        keyTile.locked = true; keyTile.window?.invalidateCursorRects(for: keyTile)
         styleButton(running: true)
         setMood(.waiting, "Starting …")
     }
@@ -436,7 +553,7 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
 
 // MARK: - Settings window
 
-enum SettingKind { case double, int, bool, range, rangeInt, key }
+enum SettingKind { case double, int, bool, range, rangeInt }
 
 struct Setting {
     let key: String, title: String, hint: String, kind: SettingKind
@@ -445,9 +562,6 @@ struct Setting {
 
 /// Sections of the settings window. Keys match fish.py (SETTING_KEYS); the defaults come from `fish.py --defaults`.
 let settingSections: [(String, [Setting])] = [
-    ("Keys", [
-        Setting(key: "KEYCODE", title: "Fishing key", hint: "The key that casts and reels in. Click, then press the key", kind: .key),
-    ]),
     ("Timing", [
         Setting(key: "REACT_DELAY", title: "Reaction time", hint: "After a bite. The check time of about 1.2 s counts towards it", kind: .range, unit: "s"),
         Setting(key: "LOOT_WAIT", title: "Loot wait", hint: "Wait after reeling in until the loot is done", kind: .range, unit: "s"),
@@ -481,17 +595,13 @@ let settingSections: [(String, [Setting])] = [
 
 final class FlippedView: NSView { override var isFlipped: Bool { true } }
 
-final class SettingsController: NSObject, NSWindowDelegate {
+final class SettingsController: NSObject {
     var window: NSWindow?
     var fields: [String: [NSTextField]] = [:]
     var switches: [String: NSSwitch] = [:]
     var defaults: [String: Any] = [:]
     let message = label("", size: 12, color: .systemRed)
     var onSaved: (() -> Void)?
-    var keyCodes: [String: Int] = [:], keyNames: [String: String] = [:]   // per key field: code + display name (name only known when picked here)
-    var keyButtons: [String: NSButton] = [:]
-    var keyMonitor: Any?
-    var settingsPath: String { "\(here)/settings.json" }
 
     func show() {
         if let w = window { w.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); return }
@@ -540,17 +650,12 @@ final class SettingsController: NSObject, NSWindowDelegate {
     func build() {
         fields = [:]; switches = [:]
         let current = defaults.merging(savedValues()) { _, saved in saved }
-        keyButtons = [:]
-        keyCodes["KEYCODE"] = Int(num(current["KEYCODE"]) ?? 42)
-        keyNames["KEYCODE"] = current["KEY_NAME"] as? String ?? ""
-        stopKeyCapture()
 
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 580, height: 700),
                          styleMask: [.titled, .closable], backing: .buffered, defer: false)
         w.title = "Settings"
         w.appearance = NSAppearance(named: .darkAqua)
         w.isReleasedWhenClosed = false
-        w.delegate = self
         window = w
         let root = NSView(); w.contentView = root
 
@@ -635,15 +740,7 @@ final class SettingsController: NSObject, NSWindowDelegate {
         text.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(250), for: .horizontal)
 
         let right = NSStackView(); right.orientation = .horizontal; right.spacing = 6; right.alignment = .centerY
-        if s.kind == .key {
-            let kb = NSButton(title: "", target: self, action: #selector(startKeyCapture(_:)))
-            kb.bezelStyle = .rounded; kb.identifier = NSUserInterfaceItemIdentifier(s.key)
-            kb.translatesAutoresizingMaskIntoConstraints = false
-            kb.widthAnchor.constraint(equalToConstant: 160).isActive = true
-            keyButtons[s.key] = kb
-            updateKeyButton(s.key)
-            right.addArrangedSubview(kb)
-        } else if s.kind == .bool {
+        if s.kind == .bool {
             let sw = NSSwitch(); sw.state = (current[s.key] as? Bool ?? false) ? .on : .off
             switches[s.key] = sw
             right.addArrangedSubview(sw)
@@ -683,51 +780,9 @@ final class SettingsController: NSObject, NSWindowDelegate {
         message.textColor = ok ? .secondaryLabelColor : .systemRed
     }
 
-    var capturingId: String?
-
-    func updateKeyButton(_ id: String) {
-        guard let b = keyButtons[id] else { return }
-        let code = keyCodes[id] ?? 42, name = keyNames[id] ?? ""
-        b.title = capturingId == id ? "Press a key …  (Esc: cancel)" : (name.isEmpty ? "Key \(code)" : "\(name)  (key \(code))")
-    }
-
-    /// Display name of a pressed key: printable character, or a name for the common special keys.
-    func keyDisplayName(_ e: NSEvent) -> String {
-        let special: [UInt16: String] = [36: "Return", 48: "Tab", 49: "Space", 51: "Delete", 71: "Clear", 76: "Enter",
-            123: "←", 124: "→", 125: "↓", 126: "↑", 122: "F1", 120: "F2", 99: "F3", 118: "F4", 96: "F5", 97: "F6",
-            98: "F7", 100: "F8", 101: "F9", 109: "F10", 103: "F11", 111: "F12"]
-        if let n = special[e.keyCode] { return n }
-        return (e.charactersIgnoringModifiers ?? "").uppercased()
-    }
-
-    @objc func startKeyCapture(_ sender: NSButton) {
-        stopKeyCapture()
-        guard let id = sender.identifier?.rawValue else { return }
-        capturingId = id
-        updateKeyButton(id)
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
-            guard let self = self else { return e }
-            if e.keyCode != 53 {                       // 53 = Esc: cancel, keep the old key
-                self.keyCodes[id] = Int(e.keyCode); self.keyNames[id] = self.keyDisplayName(e)
-            }
-            self.stopKeyCapture()
-            return nil                                  // swallow the key
-        }
-    }
-
-    func stopKeyCapture() {
-        if let m = keyMonitor { NSEvent.removeMonitor(m); keyMonitor = nil }
-        let id = capturingId; capturingId = nil
-        if let id = id { updateKeyButton(id) }
-    }
-
     @objc func restoreDefaults() {
-        stopKeyCapture()
-        keyCodes["KEYCODE"] = Int(num(defaults["KEYCODE"]) ?? 42); keyNames["KEYCODE"] = ""
-        updateKeyButton("KEYCODE")
         for (_, items) in settingSections {
             for s in items {
-                if s.kind == .key { continue }
                 if s.kind == .bool { switches[s.key]?.state = (defaults[s.key] as? Bool ?? false) ? .on : .off; continue }
                 for (tf, t) in zip(fields[s.key] ?? [], texts(for: s, from: defaults)) { tf.stringValue = t }
             }
@@ -735,17 +790,13 @@ final class SettingsController: NSObject, NSWindowDelegate {
         setMessage("Defaults loaded. Press Save to apply them.", ok: true)
     }
 
-    func windowWillClose(_ n: Notification) { stopKeyCapture() }   // never leave the key monitor running
-
-    @objc func cancelTapped() { stopKeyCapture(); window?.close() }
+    @objc func cancelTapped() { window?.close() }
 
     /// Validates every field; on error shows a message and puts the cursor in the field.
     @objc func saveTapped() {
-        stopKeyCapture()
-        var out: [String: Any] = [:]
+        var out = savedValues()          // keeps values this window does not show (the fishing key)
         for (_, items) in settingSections {
             for s in items {
-                if s.kind == .key { out[s.key] = keyCodes[s.key] ?? 42; out["KEY_NAME"] = keyNames[s.key] ?? ""; continue }
                 if s.kind == .bool { out[s.key] = switches[s.key]?.state == .on; continue }
                 let fs = fields[s.key] ?? []
                 var vals: [Double] = []
