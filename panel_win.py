@@ -83,7 +83,6 @@ class Panel:
         r.title("Forever Fishing")
         r.configure(bg=BG)
         r.resizable(False, False)
-        r.geometry("300x380")
         r.protocol("WM_DELETE_WINDOW", self.quit)
         self.proc = None
         self.out = queue.Queue()
@@ -134,13 +133,16 @@ class Panel:
         self.last_bite = tk.Label(r, text="No bite yet", bg=BG, fg=DIMMER, font=("Segoe UI", 9)); self.last_bite.pack(pady=(14, 0))
         self.button = tk.Button(r, text="Start", font=("Segoe UI", 11, "bold"), fg="white", relief="flat", bd=0,
                                 activeforeground="white", cursor="hand2", command=self.toggle)
-        self.button.pack(fill="x", padx=18, pady=(8, 0), ipady=6)
+        self.button.pack(fill="x", padx=18, pady=(10, 0), ipady=10)
         foot = tk.Frame(r, bg=BG); foot.pack(fill="x", padx=18, pady=(8, 0))
         self.hint = tk.Label(foot, text=self.base_hint, bg=BG, fg=DIMMER, font=("Segoe UI", 8), anchor="w")
         self.hint.pack(side="left")
         reset = tk.Label(foot, text="↺ reset", bg=BG, fg=DIMMER, font=("Segoe UI", 8), cursor="hand2")
         reset.pack(side="right"); reset.bind("<Button-1>", lambda e: self.reset_counters())
+        tk.Frame(r, bg=BG, height=14).pack()
         r.bind("<Button-1>", self.on_click, add="+")
+        r.update_idletasks()
+        r.minsize(max(340, r.winfo_reqwidth()), r.winfo_reqheight())
 
     def tile(self, parent, caption, value, side):
         f = tk.Frame(parent, bg="#2a2a2c", padx=14, pady=8); f.pack(side=side, expand=True, fill="x", padx=(0, 6) if side == "left" else (6, 0))
