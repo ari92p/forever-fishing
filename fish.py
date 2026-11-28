@@ -236,6 +236,8 @@ def main():
         print("Sending the fishing key straight to WoW (whichever window is in front) ..."); press(1); return
     if "--watch-stdin" in sys.argv:
         watch_stdin()
+    if SPECTRAL_CHECK:
+        matcher.references()          # load the reference sounds now, not during the first bite
     wpid = wow_pid()
     p = subprocess.Popen(plat.audiotap_cmd(wpid), stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
     reader = AudioReader(p)

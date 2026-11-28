@@ -46,7 +46,8 @@ def _load_ogg(path, win=0.8):
     L = int(win * SR)
     if len(x) <= L:
         return feature(np.pad(x, (0, L - len(x))))
-    i = int(np.convolve(x ** 2, np.ones(L), "valid").argmax())     # loudest 0.8 s
+    c = np.concatenate([[0.0], np.cumsum(x.astype(np.float64) ** 2)])
+    i = int((c[L:] - c[:-L]).argmax())                              # loudest 0.8 s (sliding sum)
     return feature(x[i:i + L])
 
 def references():
