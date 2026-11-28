@@ -142,7 +142,7 @@ class Panel:
         tk.Frame(r, bg=BG, height=14).pack()
         r.bind("<Button-1>", self.on_click, add="+")
         r.update_idletasks()
-        r.minsize(max(340, r.winfo_reqwidth()), r.winfo_reqheight())
+        r.geometry(f"{max(340, r.winfo_reqwidth())}x{r.winfo_reqheight()}")      # fixed size, exactly what the content needs
 
     def tile(self, parent, caption, value, side):
         f = tk.Frame(parent, bg="#2a2a2c", padx=14, pady=8); f.pack(side=side, expand=True, fill="x", padx=(0, 6) if side == "left" else (6, 0))
