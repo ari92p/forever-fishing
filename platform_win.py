@@ -26,14 +26,11 @@ user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 user32.PostMessageW.restype = wintypes.BOOL
 user32.MapVirtualKeyW.argtypes = [wintypes.UINT, wintypes.UINT]
-user32.SetForegroundWindow.argtypes = [wintypes.HWND]
-user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
 kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
 kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
 kernel32.OpenProcess.restype = wintypes.HANDLE
 kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
 kernel32.Process32FirstW.argtypes = kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
-user32.SendInput.argtypes = [wintypes.UINT, ctypes.c_void_p, ctypes.c_int]
 
 
 class PROCESSENTRY32W(ctypes.Structure):
@@ -110,59 +107,22 @@ def wow_visible(pid):
     return _main_window(pid) is not None
 
 
-class _KEYBDINPUT(ctypes.Structure):
-    _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD),
-                ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
-
-
-class _MOUSEINPUT(ctypes.Structure):       # only here so that the union has the real size
-    _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG), ("mouseData", wintypes.DWORD),
-                ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
-
-
-class _INPUT(ctypes.Structure):
-    class _U(ctypes.Union):
-        _fields_ = [("ki", _KEYBDINPUT), ("mi", _MOUSEINPUT)]
-    _anonymous_ = ("u",)
-    _fields_ = [("type", wintypes.DWORD), ("u", _U)]
-
-
-def _send_input(vk, down):
-    scan = user32.MapVirtualKeyW(vk, MAPVK_VK_TO_VSC)
-    flags = 0x8 | (0 if down else 0x2)     # KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP
-    i = _INPUT(type=1)
-    i.ki = _KEYBDINPUT(wVk=0, wScan=scan, dwFlags=flags, time=0, dwExtraInfo=0)
-    user32.SendInput(1, ctypes.byref(i), ctypes.sizeof(i))
-
-
-def press(keycode, n, gap_ms, pid, foreground=False):
-    """Press the key (a virtual-key code) n times. Raises RuntimeError with a message on failure.
-
-    Default: window messages (WM_KEYDOWN / WM_KEYUP) posted straight to the WoW window, which works while another window
-    is in front. foreground=True: bring WoW to the front and use SendInput instead (the fallback when WoW ignores messages).
-    """
+def press(keycode, n, gap_ms, pid):
+    """Press the key (a virtual-key code) n times as window messages (WM_KEYDOWN / WM_KEYUP) posted straight to the
+    WoW window, so another window may be in front. Raises RuntimeError with a message on failure."""
     hwnd = _main_window(pid)
     if not hwnd:
         raise RuntimeError("WoW has no visible window")
     scan = user32.MapVirtualKeyW(keycode, MAPVK_VK_TO_VSC)
     down_l = 1 | (scan << 16)
     up_l = down_l | (1 << 30) | (1 << 31)
-    if foreground:
-        user32.ShowWindow(hwnd, 9)           # SW_RESTORE
-        user32.SetForegroundWindow(hwnd)
-        time.sleep(0.15)
     for i in range(n):
-        if foreground:
-            _send_input(keycode, True)
-        elif not user32.PostMessageW(hwnd, WM_KEYDOWN, keycode, down_l):
+        if not user32.PostMessageW(hwnd, WM_KEYDOWN, keycode, down_l):
             err = ctypes.get_last_error()
             raise RuntimeError("Key press blocked - WoW runs as administrator? Start Forever Fishing as administrator too"
                                if err == 5 else f"Key press failed (error {err})")
         time.sleep(random.uniform(0.04, 0.09))
-        if foreground:
-            _send_input(keycode, False)
-        else:
-            user32.PostMessageW(hwnd, WM_KEYUP, keycode, up_l)
+        user32.PostMessageW(hwnd, WM_KEYUP, keycode, up_l)
         if i < n - 1:
             time.sleep(gap_ms / 1000 + random.uniform(0, 0.06))
 

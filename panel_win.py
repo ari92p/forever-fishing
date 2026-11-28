@@ -30,10 +30,6 @@ SECTIONS = [
          "but may react to other players' bites. After a timeout the main window shows how loud the loudest sound was. "
          "Applies from the next cast", "slider", "", 0),
     ]),
-    ("Keys", [
-        ("KEY_FOREGROUND", "Bring WoW to the front", "Only if the key does nothing in the default mode: bring WoW to the front "
-         "and type the key with SendInput", "bool", "", 0),
-    ]),
     ("Safety", [
         ("MAX_TIMEOUTS", "Max timeouts in a row", "Then the run stops", "int", "", 1),
         ("MAX_IGNORED", "Max ignored sounds in a row", "Too quiet / too short / wrong sound, then the run stops", "int", "", 1),

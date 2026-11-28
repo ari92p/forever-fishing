@@ -23,7 +23,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # ---- Settings ------------------------------------------------------------
 KEYCODE = 42            # macOS: fishing key for cast and reel in (42 = kVK_ANSI_Backslash, '#' on a German keyboard)
 KEYCODE_WIN = 0xBF      # Windows: the same key as virtual-key code (0xBF = VK_OEM_2, '#' on a German keyboard)
-KEY_FOREGROUND = False  # Windows: True = bring WoW to the front and use SendInput (only if the default, window messages, does nothing)
 CAST_PRESSES = 1        # key presses to cast (fixed, not a setting; 2 reels in again immediately)
 REEL_PRESSES = 1        # key presses to reel in (fixed, not a setting)
 MIN_LOUDNESS = 50       # 0..100, the only audio setting: a sound must be at least this loud to count as a bite
@@ -54,7 +53,7 @@ BLOCK = SR // 50        # 20 ms
 # --------------------------------------------------------------------------
 
 # User settings: the window app writes settings.json, which overrides the defaults above at every start.
-SETTING_KEYS = ["KEYCODE", "KEYCODE_WIN", "KEY_FOREGROUND",
+SETTING_KEYS = ["KEYCODE", "KEYCODE_WIN",
                 "REACT_DELAY", "LOOT_WAIT", "RECAST_PAUSE", "BITE_TIMEOUT", "RANDOM_PAUSE_EVERY", "RANDOM_PAUSE_SECONDS",
                 "MIN_LOUDNESS", "LOG_FILE", "DEBUG_SAMPLES",
                 "MAX_TIMEOUTS", "MAX_IGNORED", "NO_AUDIO_TIMEOUT", "ENV_CHECK_EVERY", "NOT_VISIBLE_LIMIT"]
@@ -140,7 +139,7 @@ def wow_pid():
 def press(n):
     code = KEYCODE_WIN if sys.platform == "win32" else KEYCODE
     try:
-        plat.press(code, n, 180, wow_pid(), KEY_FOREGROUND)
+        plat.press(code, n, 180, wow_pid())
     except RuntimeError as e:
         sys.exit(f"ERROR: {e}")
 

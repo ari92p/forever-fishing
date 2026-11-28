@@ -28,7 +28,7 @@ def wow_visible(pid):
     return subprocess.run([f"{HERE}/keypress", "--visible", str(pid)]).returncode != 4
 
 
-def press(keycode, n, gap_ms, pid, foreground=False):
+def press(keycode, n, gap_ms, pid):
     """Send the key straight to the WoW process. Raises RuntimeError with a message on failure."""
     r = subprocess.run([f"{HERE}/keypress", str(keycode), str(n), str(gap_ms), str(pid)])
     if r.returncode == 3:

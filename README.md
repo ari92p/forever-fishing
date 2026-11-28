@@ -54,8 +54,8 @@ the game sounds are there, as on macOS. Closing the window stops the loop.
 
 - **Audio:** `audiotap_win.exe` captures only WoW's sound (WASAPI process loopback), like `audiotap` on the Mac.
 - **Key:** double-click the key in the window to change it (stored as `KEYCODE_WIN`, a Windows virtual-key code; default
-  `0xBF` = `#` on a German keyboard). The key is sent as window messages straight to WoW, so another window may be in
-  front. If WoW ignores it, turn on "Bring WoW to the front" in the settings (WoW is then brought forward and the key is typed).
+  `0xBF` = `#` on a German keyboard). The key is sent as window messages straight to WoW, so
+  another window may be in front.
 - **Administrator:** if WoW runs as administrator, Windows blocks the key from a normal app; start Forever Fishing as administrator too.
 - **Loudness:** the thresholds were tuned on a Mac. If bites are missed or other sounds trigger, adjust "Minimum
   loudness"; after a timeout the window shows how loud the loudest sound was.
