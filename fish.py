@@ -5,18 +5,25 @@
   .venv/bin/python fish.py --dry      # detect only, do not send keys
   .venv/bin/python fish.py --replay samples/full.raw   # run the detector against a recording
   .venv/bin/python fish.py --key-test # send the key once (tests the Accessibility permission)
+(on Windows: .venv\\Scripts\\python.exe fish.py ...)
 
 Stop with Ctrl-C in a terminal. The loop also stops by itself when something goes wrong
 (WoW closed or not visible, no audio, too many timeouts or false bites, missing permission).
 """
-import collections, json, math, os, random, subprocess, sys, time, wave
+import collections, json, math, os, queue, random, subprocess, sys, threading, time, wave
 import numpy as np
 import matcher, sounds
+if sys.platform == "win32":
+    import platform_win as plat
+else:
+    import platform_mac as plat
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # ---- Settings ------------------------------------------------------------
-KEYCODE = 42            # fishing key for cast and reel in (42 = kVK_ANSI_Backslash, '#' on a German keyboard)
+KEYCODE = 42            # macOS: fishing key for cast and reel in (42 = kVK_ANSI_Backslash, '#' on a German keyboard)
+KEYCODE_WIN = 0xBF      # Windows: the same key as virtual-key code (0xBF = VK_OEM_2, '#' on a German keyboard)
+KEY_FOREGROUND = False  # Windows: True = bring WoW to the front and use SendInput (only if the default, window messages, does nothing)
 CAST_PRESSES = 1        # key presses to cast (fixed, not a setting; 2 reels in again immediately)
 REEL_PRESSES = 1        # key presses to reel in (fixed, not a setting)
 MIN_LOUDNESS = 50       # 0..100, the only audio setting: a sound must be at least this loud to count as a bite
@@ -47,7 +54,7 @@ BLOCK = SR // 50        # 20 ms
 # --------------------------------------------------------------------------
 
 # User settings: the window app writes settings.json, which overrides the defaults above at every start.
-SETTING_KEYS = ["KEYCODE",
+SETTING_KEYS = ["KEYCODE", "KEYCODE_WIN", "KEY_FOREGROUND",
                 "REACT_DELAY", "LOOT_WAIT", "RECAST_PAUSE", "BITE_TIMEOUT", "RANDOM_PAUSE_EVERY", "RANDOM_PAUSE_SECONDS",
                 "MIN_LOUDNESS", "LOG_FILE", "DEBUG_SAMPLES",
                 "MAX_TIMEOUTS", "MAX_IGNORED", "NO_AUDIO_TIMEOUT", "ENV_CHECK_EVERY", "NOT_VISIBLE_LIMIT"]
@@ -125,22 +132,17 @@ def timeout_report(peak, reason=None):
     return f"Loudness: {shown(peak)}" + (f" ({REASON_TEXT[reason]})" if reason else "")
 
 def wow_pid():
-    out = subprocess.run(["pgrep", "-f", "MacOS/World of Warcraft"], capture_output=True, text=True).stdout.split()
-    if not out:
+    pid = plat.wow_pid()
+    if not pid:
         sys.exit("ERROR: WoW is not running")
-    return out[0]
-
-def wow_frontmost():
-    front = subprocess.run(["lsappinfo", "front"], capture_output=True, text=True).stdout.strip()
-    name = subprocess.run(["lsappinfo", "info", "-only", "name", front], capture_output=True, text=True).stdout
-    return "Wow" in name or "World of Warcraft" in name
+    return pid
 
 def press(n):
-    r = subprocess.run([f"{HERE}/keypress", str(KEYCODE), str(n), "180", wow_pid()])
-    if r.returncode == 3:
-        sys.exit("ERROR: Accessibility permission missing")
-    if r.returncode != 0:
-        sys.exit(f"ERROR: Key press failed ({r.returncode})")
+    code = KEYCODE_WIN if sys.platform == "win32" else KEYCODE
+    try:
+        plat.press(code, n, 180, wow_pid(), KEY_FOREGROUND)
+    except RuntimeError as e:
+        sys.exit(f"ERROR: {e}")
 
 def rnd(r):
     return random.uniform(*r)
@@ -157,16 +159,64 @@ def replay(path):
             print(f"Bite detected at t={t:6.1f}s  spectral match {score:.2f} {'ok' if ok else 'REJECTED'}")
     print(f"{hits} bites detected")
 
-def read_block(p, buf):
-    import select
+class AudioReader(threading.Thread):
+    """Reads the audio helper's stdout in the background (select() does not work on pipes on Windows)."""
+    def __init__(self, proc):
+        super().__init__(daemon=True)
+        self.proc, self.q, self.err = proc, queue.Queue(), ""
+        self.start()
+        if proc.stderr is not None:
+            threading.Thread(target=self._drain_stderr, daemon=True).start()
+    def run(self):
+        fd = self.proc.stdout.fileno()
+        while True:
+            try:
+                c = os.read(fd, 65536)
+            except OSError:
+                c = b""
+            self.q.put(c or None)
+            if not c:
+                return
+    def _drain_stderr(self):
+        for line in self.proc.stderr:
+            line = line.decode("utf-8", "replace").strip()
+            if line:
+                self.err = line
+                print(f"audiotap: {line}", flush=True)
+    def get(self, timeout):
+        """Next chunk of audio; raises queue.Empty on timeout; exits when the helper ended."""
+        c = self.q.get(timeout=timeout)
+        if c is None:
+            sys.exit("ERROR: Audio tap ended" + (f" ({self.err})" if self.err else ""))
+        return c
+
+def read_block(reader, buf):
     while len(buf) < BLOCK * 4:
-        if not select.select([p.stdout], [], [], NO_AUDIO_TIMEOUT)[0]:
+        try:
+            buf += reader.get(NO_AUDIO_TIMEOUT)
+        except queue.Empty:
             sys.exit("ERROR: No more audio from WoW")
-        c = os.read(p.stdout.fileno(), 65536)
-        if not c:
-            sys.exit("ERROR: Audio tap ended")
-        buf += c
     return np.frombuffer(buf[:BLOCK * 4], dtype=np.float32), buf[BLOCK * 4:]
+
+STOP = threading.Event()
+
+def watch_stdin():
+    """With --watch-stdin (used by the Windows window, which cannot send Ctrl-C): a line "stop" or the end of stdin
+    (the window closed or crashed) stops the loop."""
+    def run():
+        buf = b""
+        try:
+            fd = sys.stdin.fileno()
+            while b"stop" not in buf:
+                c = os.read(fd, 256)
+                if not c:
+                    break                     # stdin closed
+                buf += c
+        except Exception:
+            pass
+        print("Stop requested", flush=True)
+        STOP.set()
+    threading.Thread(target=run, daemon=True).start()
 
 class _Tee:
     """Mirror everything printed to fish.log (overwritten per start) so a run can be reviewed afterwards."""
@@ -185,19 +235,22 @@ def main():
         return replay(sys.argv[sys.argv.index("--replay") + 1])
     if "--key-test" in sys.argv:
         print("Sending the fishing key straight to WoW (whichever window is in front) ..."); press(1); return
-    p = subprocess.Popen([f"{HERE}/audiotap", wow_pid()], stdout=subprocess.PIPE, bufsize=0)
-    import select
+    if "--watch-stdin" in sys.argv:
+        watch_stdin()
+    wpid = wow_pid()
+    p = subprocess.Popen(plat.audiotap_cmd(wpid), stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+    reader = AudioReader(p)
     parent = os.getppid()          # if the parent (window app / terminal) goes away, stop as well
-    if not select.select([p.stdout], [], [], 5)[0]:
+    try:
+        buf = reader.get(5)
+    except queue.Empty:
         p.terminate()
         sys.exit("ERROR: No audio from the WoW tap")
     print("Audio ok", flush=True)
-    buf = b""
     det = BiteDetector()
     ring = collections.deque(maxlen=400)   # last 8 s of audio
     total = 0
 
-    wpid = int(wow_pid())
     env = {"last": 0.0, "hidden": 0}
 
     def check_env(force=False):
@@ -206,14 +259,10 @@ def main():
         if not force and now - env["last"] < ENV_CHECK_EVERY:
             return
         env["last"] = now
-        try:
-            os.kill(wpid, 0)
-        except ProcessLookupError:
+        if not plat.alive(wpid):
             sys.exit("ERROR: WoW closed")
-        except PermissionError:
-            pass
         def visible():
-            return subprocess.run([f"{HERE}/keypress", "--visible", str(wpid)]).returncode != 4
+            return plat.wow_visible(wpid)
         if visible():
             env["hidden"] = 0
             return
@@ -240,8 +289,10 @@ def main():
 
     def nxt():
         nonlocal buf, total
+        if STOP.is_set():
+            raise KeyboardInterrupt
         check_env()
-        blk, buf = read_block(p, buf)
+        blk, buf = read_block(reader, buf)
         ring.append(blk); total += 1
         if raw: raw.write(blk.tobytes())
         return blk

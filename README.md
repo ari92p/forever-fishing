@@ -1,6 +1,6 @@
 # Forever Fishing
 
-A small macOS helper for World of Warcraft (Forever): it listens to WoW's audio, detects the fishing bite and
+A small macOS and Windows helper for World of Warcraft (Forever): it listens to WoW's audio, detects the fishing bite and
 presses a key to reel in and cast again. A mini window shows status and counters.
 
 > **Note:** Automating input may violate Blizzard's terms of service and can get your account banned.
@@ -40,6 +40,28 @@ It also runs without the app, in a terminal:
 .venv/bin/python fish.py --dry        # detect only, do not send keys
 .venv/bin/python fish.py --key-test   # send the key once (tests the Accessibility permission)
 ```
+
+## Windows
+
+Same loop, same settings; only the platform parts differ (`platform_win.py`, `audiotap_win.cs`, `panel_win.py`).
+
+**Requirements:** Windows 11 (or Windows 10 build 20348+, needed for per-process audio capture), Python 3.10+ from
+python.org (with tcl/tk, the default), the .NET Framework 4 compiler `csc.exe` that ships with Windows. No SDK needed.
+
+**Install:** double-click `setup_win.bat` once (creates `.venv`, installs the packages, builds `audiotap_win.exe`).
+**Start:** `start_win.bat` (no console window). Start WoW first and keep its window visible; **Start** is enabled once
+the game sounds are there, as on macOS. Closing the window stops the loop.
+
+- **Audio:** `audiotap_win.exe` captures only WoW's sound (WASAPI process loopback), like `audiotap` on the Mac.
+- **Key:** double-click the key in the window to change it (stored as `KEYCODE_WIN`, a Windows virtual-key code; default
+  `0xBF` = `#` on a German keyboard). The key is sent as window messages straight to WoW, so another window may be in
+  front. If WoW ignores it, turn on "Bring WoW to the front" in the settings (WoW is then brought forward and the key is typed).
+- **Administrator:** if WoW runs as administrator, Windows blocks the key from a normal app; start Forever Fishing as administrator too.
+- **Loudness:** the thresholds were tuned on a Mac. If bites are missed or other sounds trigger, adjust "Minimum
+  loudness"; after a timeout the window shows how loud the loudest sound was.
+- **Stopping:** without notifications on Windows, an unexpected stop beeps, brings the window forward and flashes it.
+
+Without the window: `.venv\Scripts\python.exe fish.py [--dry|--key-test]`.
 
 ## How it works
 
