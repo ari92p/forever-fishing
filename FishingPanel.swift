@@ -152,7 +152,9 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
     let bigCaption = label("CATCHES", size: 10, weight: .semibold, color: .tertiaryLabelColor)
     let timeoutTile = Tile(caption: "Timeouts", initial: "0")
     let timeTile = Tile(caption: "Runtime", initial: "00:00:00")
+    let lastBiteLabel: NSTextField = { let l = label("No bite yet", size: 11, color: .tertiaryLabelColor); l.alignment = .center; return l }()
     let hintLabel = label("Do not minimize WoW", size: 10, color: .quaternaryLabelColor)
+    var baseHint = "Do not minimize WoW"      // what the hint line shows when no note is flashing
     let button = NSButton(title: "", target: nil, action: nil)
     let resetButton = NSButton(title: "", target: nil, action: nil)
     let gearButton = NSButton(title: "", target: nil, action: nil)
@@ -181,7 +183,7 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
         appItem.submenu = appMenu
         NSApp.mainMenu = mainMenu
 
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 280, height: 304),
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 280, height: 324),
                           styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
                           backing: .buffered, defer: false)
         window.delegate = self
@@ -199,8 +201,8 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
         // A long status text must never stretch the window: let the label shrink and truncate instead.
         statusLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         statusLabel.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-        window.contentMinSize = NSSize(width: 280, height: 304)
-        window.contentMaxSize = NSSize(width: 280, height: 304)
+        window.contentMinSize = NSSize(width: 280, height: 324)
+        window.contentMaxSize = NSSize(width: 280, height: 324)
 
         dot.wantsLayer = true; dot.layer?.cornerRadius = 5
         dot.translatesAutoresizingMaskIntoConstraints = false
@@ -226,9 +228,9 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
         gearButton.toolTip = "Settings"
         gearButton.translatesAutoresizingMaskIntoConstraints = false
         gearButton.target = self; gearButton.action = #selector(openSettings)
-        settings.onSaved = { [weak self] in self?.flashHint("Settings saved – used from the next start") }
+        settings.onSaved = { [weak self] in self?.flashHint("Settings saved – audio applies from the next cast") }
 
-        for v in [dot, title, statusLabel, resetButton, gearButton, keyTile, bigCount, bigCaption, timeoutTile, timeTile, button, hintLabel] as [NSView] {
+        for v in [dot, title, statusLabel, resetButton, gearButton, keyTile, bigCount, bigCaption, timeoutTile, timeTile, lastBiteLabel, button, hintLabel] as [NSView] {
             fx.addSubview(v)
         }
         let pad: CGFloat = 18
@@ -267,7 +269,11 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
             timeTile.trailingAnchor.constraint(equalTo: fx.trailingAnchor, constant: -pad),
             timeoutTile.widthAnchor.constraint(equalTo: timeTile.widthAnchor, multiplier: 0.8),
 
-            button.topAnchor.constraint(equalTo: timeoutTile.bottomAnchor, constant: 18),
+            lastBiteLabel.centerXAnchor.constraint(equalTo: fx.centerXAnchor),
+            lastBiteLabel.topAnchor.constraint(equalTo: timeoutTile.bottomAnchor, constant: 12),
+            lastBiteLabel.leadingAnchor.constraint(equalTo: fx.leadingAnchor, constant: pad),
+            lastBiteLabel.trailingAnchor.constraint(equalTo: fx.trailingAnchor, constant: -pad),
+            button.topAnchor.constraint(equalTo: lastBiteLabel.bottomAnchor, constant: 10),
             button.leadingAnchor.constraint(equalTo: fx.leadingAnchor, constant: pad),
             button.trailingAnchor.constraint(equalTo: fx.trailingAnchor, constant: -pad),
             button.heightAnchor.constraint(equalToConstant: 40),
@@ -418,11 +424,29 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
     /// Shows a short note in the hint line below the button, then restores it.
     func flashHint(_ text: String) {
         hintLabel.stringValue = text
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.hintLabel.stringValue = "Do not minimize WoW" }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.hintLabel.stringValue = self?.baseHint ?? "" }
+    }
+
+    /// "[10:15:02] BITE after 12.3s (loudness 62, level 0.045)" -> "Last bite: 12.3 s · loudness 62"
+    func setLastBite(from l: String) {
+        guard let r = l.range(of: "BITE after ") else { return }
+        let rest = l[r.upperBound...]
+        let secs = rest.prefix { $0 != "s" }
+        var text = "Last bite: \(secs) s"
+        if let a = rest.range(of: "loudness "), let n = rest[a.upperBound...].split(whereSeparator: { !$0.isNumber }).first { text += " · loudness \(n)" }
+        lastBiteLabel.stringValue = text
+    }
+
+    func setBaseHint(_ text: String) { baseHint = text; hintLabel.stringValue = text; hintLabel.toolTip = text }
+
+    /// "Loudness: 39" -> "Timeout: Loudness 39"
+    func timeoutText(from l: String) -> String {
+        "Timeout: " + l.replacingOccurrences(of: "Loudness:", with: "Loudness").trimmingCharacters(in: .whitespaces)
     }
 
     @objc func resetCounters() {
         catches = 0; timeouts = 0; accumulated = 0
+        lastBiteLabel.stringValue = "No bite yet"
         startTime = proc != nil ? Date() : nil     // if the loop is running, the runtime restarts from now
         timeTile.value.stringValue = "00:00:00"
         update()
@@ -436,6 +460,7 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
     func start() {
         if !soundsReady { return }
         userStopped = false; stopNotified = false
+        setBaseHint("Do not minimize WoW")
         if keyMonitor != nil { stopKeyCapture() }
         // Fail-safe: without the Accessibility permission key presses are silently dropped -> do not start at all
         if !requirePermission(forStart: true) { return }
@@ -532,6 +557,8 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
         if l.contains("Casting") { setMood(.waiting, "Casting …") }
         else if l.contains("BITE after") {
             setMood(.bite, "Looting …")
+            setLastBite(from: l)
+            setBaseHint("Do not minimize WoW")
         }
         else if l.hasPrefix("reeled in") { catches += 1 }   // counter only; the status stays on "Looting …" until the next cast
         else if l.hasPrefix("Random pause:") {
@@ -541,6 +568,7 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
             setMood(.pause, "Random pause · \(Int(ceil(seconds))) s")
         }
         else if l.hasPrefix("Timeout") { timeouts += 1; setMood(.waiting, "No bite – casting again") }
+        else if l.hasPrefix("Loudness:") { lastBiteLabel.stringValue = timeoutText(from: l) }
         else if l.hasPrefix("Audio ok") { setMood(.waiting, "Audio ok") }
         else if l.hasPrefix("Starting") || l.hasPrefix("Waiting for bite") { setMood(.waiting, "Waiting for bite …") }
         else if l.hasPrefix("ERROR") || l.contains("Traceback") {
@@ -570,7 +598,7 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNoti
 
 // MARK: - Settings window
 
-enum SettingKind { case double, int, bool, range, rangeInt }
+enum SettingKind { case double, int, bool, range, rangeInt, slider }
 
 struct Setting {
     let key: String, title: String, hint: String, kind: SettingKind
@@ -587,16 +615,8 @@ let settingSections: [(String, [Setting])] = [
         Setting(key: "RANDOM_PAUSE_EVERY", title: "Extra pause every", hint: "Extra pause after a random number of catches in this range", kind: .rangeInt, unit: "catches"),
         Setting(key: "RANDOM_PAUSE_SECONDS", title: "Extra pause length", hint: "Length of the extra pause", kind: .range, unit: "s"),
     ]),
-    ("Bite detection", [
-        Setting(key: "BITE_RMS", title: "Bite level", hint: "Loudness from which a sound counts as a bite candidate", kind: .double),
-        Setting(key: "BITE_WINDOW", title: "Level window", hint: "Averaging window of the bite level", kind: .double, unit: "s"),
-        Setting(key: "CONFIRM_RMS", title: "Confirm level", hint: "The level must rise this high, else \"too quiet\" (other players' bites)", kind: .double),
-        Setting(key: "CONFIRM_SECONDS", title: "Confirm window", hint: "Time window for the confirm level (0 = check off)", kind: .double, unit: "s"),
-        Setting(key: "SUSTAIN_FROM", title: "Sustain from", hint: "Start of the sustain check, after the trigger", kind: .double, unit: "s"),
-        Setting(key: "SUSTAIN_TO", title: "Sustain to", hint: "End of the sustain check, after the trigger", kind: .double, unit: "s"),
-        Setting(key: "SUSTAIN_RMS", title: "Sustain level", hint: "Level that must still be there in that window, else \"too short\" (0 = off)", kind: .double),
-        Setting(key: "SPECTRAL_CHECK", title: "Audio comparison", hint: "Also compare the frequencies with the game's bite sounds", kind: .bool),
-        Setting(key: "SPECTRAL_MIN", title: "Minimum similarity", hint: "0 to 1, higher = stricter", kind: .double, max: 1),
+    ("Audio", [
+        Setting(key: "MIN_LOUDNESS", title: "Minimum loudness", hint: "A sound must be at least this loud (0 to 100) to count as a bite. Lower also catches quieter bites, but may react to other players' bites. After a timeout the main window shows how loud the loudest sound was. Applies from the next cast", kind: .slider, max: 100),
     ]),
     ("Safety", [
         Setting(key: "MAX_TIMEOUTS", title: "Max timeouts in a row", hint: "Then the run stops", kind: .int, min: 1),
@@ -633,6 +653,8 @@ final class SettingsController: NSObject {
     var window: NSWindow?
     var fields: [String: [NSTextField]] = [:]
     var switches: [String: NSSwitch] = [:]
+    var sliders: [String: NSSlider] = [:]
+    var sliderLabels: [String: NSTextField] = [:]
     var defaults: [String: Any] = [:]
     let message = label("", size: 12, color: .systemRed)
     var onSaved: (() -> Void)?
@@ -668,6 +690,7 @@ final class SettingsController: NSObject {
         for (_, items) in settingSections {
             for s in items {
                 if s.kind == .bool { switches[s.key]?.state = (current[s.key] as? Bool ?? false) ? .on : .off; continue }
+                if s.kind == .slider { setSlider(s.key, num(current[s.key]) ?? 50); continue }
                 for (tf, t) in zip(fields[s.key] ?? [], texts(for: s, from: current)) { tf.stringValue = t }
             }
         }
@@ -695,6 +718,11 @@ final class SettingsController: NSObject {
         return o
     }
 
+    func setSlider(_ key: String, _ v: Double) {
+        sliders[key]?.doubleValue = v
+        sliderLabels[key]?.stringValue = String(Int(v.rounded()))
+    }
+
     func fmt(_ v: Double) -> String { v == v.rounded() && abs(v) < 1e9 ? String(Int(v)) : String(v) }
     func num(_ v: Any?) -> Double? { (v as? NSNumber)?.doubleValue }
 
@@ -708,7 +736,7 @@ final class SettingsController: NSObject {
     }
 
     func build() {
-        fields = [:]; switches = [:]
+        fields = [:]; switches = [:]; sliders = [:]; sliderLabels = [:]
         let current = defaults.merging(savedValues()) { _, saved in saved }
 
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 580, height: 700),
@@ -794,7 +822,7 @@ final class SettingsController: NSObject {
         let unitNames = ["s": "seconds", "catches": "catches"]
         let unitSuffix = s.unit.isEmpty ? "" : " (\(unitNames[s.unit] ?? s.unit))"
         let hint = label(s.hint + unitSuffix, size: 11, color: .secondaryLabelColor)
-        hint.lineBreakMode = .byWordWrapping; hint.maximumNumberOfLines = 2
+        hint.lineBreakMode = .byWordWrapping; hint.maximumNumberOfLines = s.kind == .slider ? 4 : 2
         hint.preferredMaxLayoutWidth = 366
         let text = NSStackView(views: [title, hint]); text.orientation = .vertical; text.alignment = .leading; text.spacing = 2
         text.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
@@ -805,6 +833,18 @@ final class SettingsController: NSObject {
             let sw = NSSwitch(); sw.state = (current[s.key] as? Bool ?? false) ? .on : .off
             switches[s.key] = sw
             right.addArrangedSubview(sw)
+        } else if s.kind == .slider {
+            let sl = NSSlider(value: 50, minValue: 0, maxValue: 100, target: self, action: #selector(sliderMoved(_:)))
+            sl.identifier = NSUserInterfaceItemIdentifier(s.key)
+            sl.translatesAutoresizingMaskIntoConstraints = false
+            sl.widthAnchor.constraint(greaterThanOrEqualToConstant: 90).isActive = true
+            let val = label("", size: 13, weight: .medium)
+            val.alignment = .right
+            val.translatesAutoresizingMaskIntoConstraints = false
+            val.widthAnchor.constraint(equalToConstant: 28).isActive = true
+            sliders[s.key] = sl; sliderLabels[s.key] = val
+            setSlider(s.key, num(current[s.key]) ?? 50)
+            right.addArrangedSubview(sl); right.addArrangedSubview(val)
         } else {
             var fs: [NSTextField] = []
             for (i, t) in texts(for: s, from: current).enumerated() {
@@ -842,10 +882,15 @@ final class SettingsController: NSObject {
         for (_, items) in settingSections {
             for s in items {
                 if s.kind == .bool { switches[s.key]?.state = (defaults[s.key] as? Bool ?? false) ? .on : .off; continue }
+                if s.kind == .slider { setSlider(s.key, num(defaults[s.key]) ?? 50); continue }
                 for (tf, t) in zip(fields[s.key] ?? [], texts(for: s, from: defaults)) { tf.stringValue = t }
             }
         }
         setMessage("Defaults loaded. Press Save to apply them.", ok: true)
+    }
+
+    @objc func sliderMoved(_ sender: NSSlider) {
+        if let k = sender.identifier?.rawValue { setSlider(k, sender.doubleValue) }
     }
 
     @objc func cancelTapped() { window?.close() }
@@ -856,6 +901,7 @@ final class SettingsController: NSObject {
         for (_, items) in settingSections {
             for s in items {
                 if s.kind == .bool { out[s.key] = switches[s.key]?.state == .on; continue }
+                if s.kind == .slider { out[s.key] = Int((sliders[s.key]?.doubleValue ?? 50).rounded()); continue }
                 let fs = fields[s.key] ?? []
                 var vals: [Double] = []
                 for tf in fs {
@@ -875,9 +921,8 @@ final class SettingsController: NSObject {
                 }
             }
         }
-        if let a = out["SUSTAIN_FROM"] as? Double, let b = out["SUSTAIN_TO"] as? Double, a >= b {
-            return fail("Sustain from must be smaller than Sustain to", fields["SUSTAIN_FROM"]?.first)
-        }
+        for k in ["SENSITIVITY", "BITE_RMS", "BITE_WINDOW", "CONFIRM_RMS", "CONFIRM_SECONDS", "SUSTAIN_FROM", "SUSTAIN_TO", "SUSTAIN_RMS",
+                  "SPECTRAL_CHECK", "SPECTRAL_MIN"] { out.removeValue(forKey: k) }    // old detection settings, now internal
         do {
             let data = try JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys])
             try data.write(to: URL(fileURLWithPath: settingsPath), options: .atomic)

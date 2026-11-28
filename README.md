@@ -58,10 +58,15 @@ timeouts or false bites in a row, or when a permission is missing.
 
 ## Settings
 
-The gear button in the window opens the settings: fishing key, timing, bite detection, safety limits and a debug
-mode. Saved values go to `settings.json` (not in git) and apply from the next start; the defaults are at the top of
-[`fish.py`](fish.py) (`fish.py --defaults` prints them). The thresholds were tuned on the author's own recordings and
-may need adjusting for a different sound setup.
+The gear button in the window opens the settings: timing, one audio setting, safety limits and a debug mode.
+Saved values go to `settings.json` (not in git) and apply from the next start; the defaults are at the top of
+[`fish.py`](fish.py) (`fish.py --defaults` prints them).
+
+**Minimum loudness** (0-100, default 50): a sound must be at least this loud to count as a bite. Lower also catches
+quieter bites, but may react to other players' bites. It is the only audio setting; all other detection thresholds are
+internal. It is re-read before every cast, so a change applies without restarting. The loudness is shown on the same
+scale: "Last bite: 12.3 s · loudness 62" above the Start button, and when a cast ends in a timeout the same line shows
+"Timeout: Loudness 39", so you know how low to set the minimum.
 
 With "Write log file" every run's output is also saved to `fish.log`. Debug mode records the whole run (`full.raw`) and every bite candidate as a WAV clip into `samples_run/<time>/`
 (not part of the repo). To record by hand instead: `.venv/bin/python record.py 0.005`.
