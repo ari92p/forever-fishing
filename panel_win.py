@@ -3,16 +3,15 @@ The counterpart of FishingPanel.swift; it reads the same output lines of fish.py
 Start it with start_win.bat (no console window) or:  .venv\\Scripts\\pythonw.exe panel_win.py"""
 import json, math, os, queue, subprocess, sys, threading, time
 import tkinter as tk
-from tkinter import ttk
+import ui_win as ui
+from ui_win import px
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PY = os.path.join(HERE, ".venv", "Scripts", "python.exe")
 SETTINGS = os.path.join(HERE, "settings.json")
 NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 
-BG, FG, DIM, DIMMER = "#1e1e1e", "#f2f2f2", "#9a9a9a", "#6b6b6b"
-MOOD = {"idle": "#8e8e93", "waiting": "#0a84ff", "bite": "#30d158", "pause": "#bf5af2", "error": "#ff453a"}
-GREEN, RED, GRAY, ORANGE = "#2a9d4a", "#d63a30", "#6b6b6b", "#d98a00"
+NO_WINDOW_FLAG = NO_WINDOW
 
 # Sections of the settings window; keys match fish.py (SETTING_KEYS), the defaults come from `fish.py --defaults`.
 # kinds: float, int, bool, range, rangeint, slider
@@ -77,8 +76,11 @@ class Panel:
                 pass
         self.root = r = tk.Tk()
         r.title("Forever Fishing")
-        r.configure(bg=BG)
+        r.configure(bg=ui.BG)
         r.resizable(False, False)
+        ui.set_scale(r)
+        r.geometry(f"{px(280)}x{px(296)}")
+        ui.dark_titlebar(r)
         r.protocol("WM_DELETE_WINDOW", self.quit)
         self.proc = None
         self.out = queue.Queue()
@@ -100,61 +102,51 @@ class Panel:
         r.after(1000, self.tick)
         self.check_sounds()
 
-    # ---- layout ----------------------------------------------------------------------------------------------
+    # ---- layout (measured from the Mac app; coordinates in its points, the title bar is the native one) -------------
     def build(self):
         r = self.root
-        top = tk.Frame(r, bg=BG); top.pack(fill="x", padx=18, pady=(16, 0))
-        self.dot = tk.Canvas(top, width=12, height=12, bg=BG, highlightthickness=0)
-        self.dot.pack(side="left"); self.dot_item = self.dot.create_oval(1, 1, 11, 11, fill=MOOD["idle"], width=0)
-        self.status = tk.Label(top, text="", bg=BG, fg=DIM, font=("Segoe UI", 10, "bold"), anchor="w", width=24)
-        self.status.pack(side="left", padx=(8, 0), fill="x", expand=True)
-        gear = tk.Label(top, text="⚙", bg=BG, fg=DIM, font=("Segoe UI Symbol", 14), cursor="hand2")
-        gear.pack(side="right"); gear.bind("<Button-1>", lambda e: self.open_settings())
+        cv = self.cv = tk.Canvas(r, width=px(280), height=px(296), bg=ui.BG, highlightthickness=0)
+        cv.pack()
+        self.dot_item = cv.create_oval(px(18), px(16), px(28), px(26), fill=ui.MOOD["idle"], width=0)
+        self.status = ui.CText(cv, 36, 26, "", 13, "regular", ui.SECONDARY, "w", maxw=162)
+        self.reset_btn = self.icon(cv, 222, "\u21ba", "Segoe UI Symbol", 17, self.reset_counters)
+        self.gear_btn = self.icon(cv, 250, "\ue713", "Segoe MDL2 Assets", 14, self.open_settings)
 
-        mid = tk.Frame(r, bg=BG); mid.pack(fill="x", padx=18, pady=(14, 0))
-        left = tk.Frame(mid, bg=BG); left.pack(side="left")
-        self.big = tk.Label(left, text="0", bg=BG, fg=FG, font=("Segoe UI", 44, "bold")); self.big.pack(anchor="w")
-        tk.Label(left, text="CATCHES", bg=BG, fg=DIMMER, font=("Segoe UI", 8, "bold")).pack(anchor="w")
-        right = tk.Frame(mid, bg=BG); right.pack(side="right", anchor="n")
-        self.key_label = tk.Label(right, text="", bg=BG, fg=FG, font=("Segoe UI", 34, "bold"), cursor="hand2")
-        self.key_label.pack(anchor="e")
-        self.key_label.bind("<Double-Button-1>", lambda e: self.start_capture())
-        self.key_caption = tk.Label(right, text="FISHING KEY", bg=BG, fg=DIMMER, font=("Segoe UI", 8, "bold"))
-        self.key_caption.pack(anchor="e")
+        self.big = ui.CText(cv, 16, 91.5, "0", 60, "bold", ui.PRIMARY, "w")
+        ui.CText(cv, 18, 109.5, "CATCHES", 10, "semibold", ui.TERTIARY, "w")
+        self.key_label = ui.CText(cv, 262, 91.5, "#", 60, "bold", ui.PRIMARY, "e")
+        cv.tag_bind(self.key_label.item, "<Double-Button-1>", lambda e: self.start_capture())
+        self.key_caption = ui.CText(cv, 262, 109.5, "FISHING-KEY", 9.5, "semibold", ui.TERTIARY, "e")
 
-        tiles = tk.Frame(r, bg=BG); tiles.pack(fill="x", padx=18, pady=(14, 0))
-        self.timeout_val = self.tile(tiles, "Timeouts", "0", "left")
-        self.time_val = self.tile(tiles, "Runtime", "00:00:00", "right")
+        for x1, x2, cap, name in ((18, 122, "TIMEOUTS", "timeout_val"), (132, 262, "RUNTIME", "time_val")):
+            ui.rrect(cv, px(x1), px(126), px(x2), px(180), px(12), fill=ui.TILE, outline="")
+            ui.CText(cv, x1 + 12, 145, cap, 9.5, "semibold", ui.TERTIARY, "w")
+            setattr(self, name, ui.CText(cv, x1 + 12, 166.5, "0" if name == "timeout_val" else "00:00:00", 17, "semibold", ui.PRIMARY, "w"))
 
-        self.last_bite = tk.Label(r, text="No bite yet", bg=BG, fg=DIMMER, font=("Segoe UI", 9)); self.last_bite.pack(pady=(14, 0))
-        self.button = tk.Button(r, text="Start", font=("Segoe UI", 11, "bold"), fg="white", relief="flat", bd=0,
-                                activeforeground="white", cursor="hand2", command=self.toggle)
-        self.button.pack(fill="x", padx=18, pady=(10, 0), ipady=10)
-        foot = tk.Frame(r, bg=BG); foot.pack(fill="x", padx=18, pady=(8, 0))
-        self.hint = tk.Label(foot, text=self.base_hint, bg=BG, fg=DIMMER, font=("Segoe UI", 8), anchor="w")
-        self.hint.pack(side="left")
-        reset = tk.Label(foot, text="↺ reset", bg=BG, fg=DIMMER, font=("Segoe UI", 8), cursor="hand2")
-        reset.pack(side="right"); reset.bind("<Button-1>", lambda e: self.reset_counters())
-        tk.Frame(r, bg=BG, height=14).pack()
+        self.last_bite = ui.CText(cv, 140, 203, "No bite yet", 11, "regular", ui.TERTIARY, "c", maxw=244)
+        self.button = ui.RButton(cv, 244, 40, 12, "Start", ui.GREEN, command=self.toggle)
+        cv.create_window(px(18), px(216), anchor="nw", window=self.button)
+        self.hint = ui.CText(cv, 140, 276, self.base_hint, 10, "regular", ui.QUATERNARY, "c", maxw=244)
         r.bind("<Button-1>", self.on_click, add="+")
-        r.update_idletasks()
-        r.geometry(f"{max(340, r.winfo_reqwidth())}x{r.winfo_reqheight()}")      # fixed size, exactly what the content needs
 
-    def tile(self, parent, caption, value, side):
-        f = tk.Frame(parent, bg="#2a2a2c", padx=14, pady=8); f.pack(side=side, expand=True, fill="x", padx=(0, 6) if side == "left" else (6, 0))
-        v = tk.Label(f, text=value, bg="#2a2a2c", fg=FG, font=("Consolas", 14, "bold")); v.pack()
-        tk.Label(f, text=caption.upper(), bg="#2a2a2c", fg=DIMMER, font=("Segoe UI", 7, "bold")).pack()
-        return v
+    def icon(self, cv, cx, glyph, family, size, command):
+        """Small symbol button (reset / settings), 24 x 24 points around (cx, 21)."""
+        box = cv.create_rectangle(px(cx - 12), px(9), px(cx + 12), px(33), fill=ui.BG, outline="")
+        txt = cv.create_text(px(cx), px(21), text=glyph, fill=ui.SECONDARY, font=(family, -px(size)))
+        for item in (box, txt):
+            cv.tag_bind(item, "<Button-1>", lambda e: command())
+            cv.tag_bind(item, "<Enter>", lambda e, t=txt: (cv.itemconfig(t, fill=ui.PRIMARY), cv.config(cursor="hand2")))
+            cv.tag_bind(item, "<Leave>", lambda e, t=txt: (cv.itemconfig(t, fill=ui.SECONDARY), cv.config(cursor="")))
+        return txt
 
     # ---- state ------------------------------------------------------------------------------------------------
     def set_mood(self, mood, text):
         self.mood = mood
-        self.dot.itemconfig(self.dot_item, fill=MOOD[mood])
-        self.status.config(text=text, fg=DIM if mood == "idle" else FG)
+        self.cv.itemconfig(self.dot_item, fill=ui.MOOD[mood])
+        self.status.config(text=text, fg=ui.SECONDARY if mood == "idle" else ui.PRIMARY)
 
     def style_button(self, running=False, title=None, color=None):
-        self.button.config(text=title or ("Stop" if running else "Start"), bg=color or (RED if running else GREEN),
-                           activebackground=color or (RED if running else GREEN))
+        self.button.config(text=title or ("Stop" if running else "Start"), bg=color or (ui.RED if running else ui.GREEN))
 
     def set_hint(self, text):
         self.base_hint = text
@@ -183,15 +175,15 @@ class Panel:
 
     def show_key(self):
         name = key_name(self.current_key())
-        self.key_label.config(text=name, font=("Segoe UI", 34 if len(name) <= 1 else 20 if len(name) <= 5 else 14, "bold"), fg=FG)
-        self.key_caption.config(text="FISHING KEY", fg=DIMMER)
+        self.key_label.config(text=name, size=60 if len(name) <= 1 else 30 if len(name) <= 5 else 22, weight="bold", fg=ui.PRIMARY)
+        self.key_caption.config(text="FISHING-KEY", fg=ui.TERTIARY)
 
     def start_capture(self):
         if self.proc or self.capturing:
             return
         self.capturing = True
-        self.key_label.config(text="Press a key …", font=("Segoe UI", 11, "bold"), fg=MOOD["waiting"])
-        self.key_caption.config(text="ESC: CANCEL", fg=MOOD["waiting"])
+        self.key_label.config(text="Press a key …", size=14, weight="semibold", fg=ui.MOOD["waiting"])
+        self.key_caption.config(text="ESC: CANCEL", fg=ui.MOOD["waiting"])
         self.root.bind("<KeyPress>", self.on_key)
         self.root.focus_force()
 
@@ -210,7 +202,7 @@ class Panel:
         return "break"
 
     def on_click(self, e):
-        if self.capturing and e.widget is not self.key_label:
+        if self.capturing and self.key_label.item not in self.cv.find_withtag("current"):
             self.stop_capture()
 
     # ---- game sounds -------------------------------------------------------------------------------------------
@@ -218,7 +210,7 @@ class Panel:
         if self.sounds_proc:
             return
         self.sounds_ready = False
-        self.style_button(title="Preparing …", color=GRAY); self.button.config(state="disabled")
+        self.style_button(title="Preparing …", color=ui.GRAY); self.button.config(state="disabled")
         self.set_mood("waiting", "Checking game sounds …")
         if not os.path.exists(PY):
             return self.sounds_done(None, "Python environment missing - run setup_win.bat first")
@@ -236,7 +228,7 @@ class Panel:
                 p.wait()
                 self.root.after(0, lambda: self.sounds_done(p.returncode, None))
             except Exception as ex:
-                self.root.after(0, lambda: self.sounds_done(None, str(ex)))
+                self.root.after(0, lambda msg=str(ex): self.sounds_done(None, msg))
         threading.Thread(target=run, daemon=True).start()
 
     def sounds_done(self, code, error):
@@ -246,7 +238,7 @@ class Panel:
             self.sounds_ready = True
             self.style_button(); self.set_mood("idle", "Stopped")
         else:
-            self.style_button(title="Retry download", color=ORANGE)
+            self.style_button(title="Retry download", color=ui.ORANGE)
             self.set_mood("error", error or "Sound download failed - check your internet connection")
 
     # ---- run loop -----------------------------------------------------------------------------------------------
@@ -274,7 +266,7 @@ class Panel:
         self.start_time = time.time()
         self.style_button(running=True)
         self.set_mood("waiting", "Starting …")
-        self.key_label.config(fg=DIMMER)
+        self.key_label.config(fg=ui.QUATERNARY)
         threading.Thread(target=self.reader, args=(p,), daemon=True).start()
 
     def reader(self, p):
@@ -303,7 +295,7 @@ class Panel:
             self.accumulated += time.time() - self.start_time
         self.start_time = None
         self.style_button()
-        self.key_label.config(fg=FG)
+        self.key_label.config(fg=ui.PRIMARY)
         if self.mood != "error":
             self.set_mood("idle", "Stopped")
             if not self.user_stopped and not self.stop_notified:
@@ -419,57 +411,94 @@ def fmt(v):
     return str(int(v)) if float(v) == int(v) and abs(v) < 1e9 else str(v)
 
 
+def wrap(text, size, width_pt, max_lines):
+    """Word-wrap text to the given width (points); too long text ends with ..."""
+    import tkinter.font as tkfont
+    f = tkfont.Font(font=ui.font(size))
+    lines, cur = [], ""
+    for word in text.split():
+        trial = (cur + " " + word).strip()
+        if f.measure(trial) <= px(width_pt) or not cur:
+            cur = trial
+        else:
+            lines.append(cur); cur = word
+    lines.append(cur)
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]; lines[-1] = lines[-1].rstrip(".") + "\u2026"
+    return lines
+
+
+UNIT_NAMES = {"s": "seconds", "catches": "catches"}
+
+
 class SettingsWindow:
+    """Same layout as the Mac app's settings window (580 x 700 points, sections, rows with dividers, button bar)."""
     def __init__(self, panel, defaults):
         self.panel, self.defaults = panel, defaults
         self.win = w = tk.Toplevel(panel.root)
         panel.settings_win = w
-        w.title("Settings"); w.configure(bg=BG); w.geometry("520x640"); w.transient(panel.root)
+        w.title("Settings"); w.configure(bg=ui.S_BG); w.resizable(False, False); w.transient(panel.root)
+        w.geometry(f"{px(580)}x{min(px(700), w.winfo_screenheight() - px(110))}")
+        ui.dark_titlebar(w)
         self.vars = {}
-        footer = tk.Frame(w, bg=BG); footer.pack(side="bottom", fill="x", padx=16, pady=12)
-        self.msg = tk.Label(w, text="", bg=BG, fg=MOOD["error"], font=("Segoe UI", 9), anchor="w", wraplength=480)
-        self.msg.pack(side="bottom", fill="x", padx=16)
-        for text, cmd, side in (("Save", self.save, "right"), ("Cancel", w.destroy, "right"), ("Restore defaults", self.restore, "left")):
-            tk.Button(footer, text=text, command=cmd, relief="flat", bg="#3a3a3c", fg=FG, activebackground="#4a4a4c",
-                      activeforeground=FG, padx=12, pady=4).pack(side=side, padx=4)
-        canvas = tk.Canvas(w, bg=BG, highlightthickness=0)
-        sb = ttk.Scrollbar(w, orient="vertical", command=canvas.yview)
-        body = tk.Frame(canvas, bg=BG)
-        body.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
-        canvas.create_window((0, 0), window=body, anchor="nw", width=480)
-        canvas.configure(yscrollcommand=sb.set)
-        canvas.pack(side="left", fill="both", expand=True, padx=(16, 0)); sb.pack(side="right", fill="y")
-        w.bind("<MouseWheel>", lambda e: canvas.yview_scroll(-1 * (e.delta // 120), "units"))
+        self.build_bar(w)
+        self.cv = cv = tk.Canvas(w, bg=ui.S_BG, highlightthickness=0)
+        cv.pack(side="top", fill="both", expand=True)
+        w.bind("<MouseWheel>", lambda e: cv.yview_scroll(-1 * (e.delta // 120), "units"))
         saved = read_settings()
         if "MIN_LOUDNESS" not in saved and isinstance(saved.get("SENSITIVITY"), (int, float)):
             saved["MIN_LOUDNESS"] = 100 - saved["SENSITIVITY"]
+        y = 18                                         # baseline of the first section header
         for title, rows in SECTIONS:
-            tk.Label(body, text=title.upper(), bg=BG, fg=DIMMER, font=("Segoe UI", 8, "bold")).pack(anchor="w", pady=(14, 2))
-            for key, name, hint, kind, unit, minimum in rows:
-                self.row(body, key, name, hint, kind, unit, saved.get(key, defaults.get(key)))
+            ui.CText(cv, 24, y, title.upper(), 11, "semibold", ui.SECONDARY, "w")
+            top = y + 3
+            for i, (key, name, hint, kind, unit, minimum) in enumerate(rows):
+                suffix = f" ({UNIT_NAMES.get(unit, unit)})" if unit else ""
+                lines = wrap(hint + suffix, 11, 366, 4 if kind == "slider" else 2)
+                ui.CText(cv, 24, top + 21, name, 13, "regular", ui.PRIMARY, "w")
+                for n, line in enumerate(lines):
+                    ui.CText(cv, 24, top + 37 + 14 * n, line, 11, "regular", ui.SECONDARY, "w")
+                bottom = top + 37 + 14 * (len(lines) - 1) + 5
+                self.control(cv, key, kind, saved.get(key, defaults.get(key)), (top + bottom) / 2)
+                if i < len(rows) - 1:
+                    cv.create_line(px(24), px(bottom), px(556), px(bottom), fill=ui.S_LINE)
+                    top = bottom + 1
+                else:
+                    y = bottom + 38
+        cv.configure(scrollregion=(0, 0, px(580), px(y - 22)))
 
-    def row(self, parent, key, name, hint, kind, unit, value):
-        f = tk.Frame(parent, bg=BG); f.pack(fill="x", pady=4)
-        tk.Label(f, text=name, bg=BG, fg=FG, font=("Segoe UI", 10)).grid(row=0, column=0, sticky="w")
-        ctl = tk.Frame(f, bg=BG); ctl.grid(row=0, column=1, sticky="e"); f.columnconfigure(0, weight=1)
+    def build_bar(self, w):
+        bar = tk.Canvas(w, height=px(72), bg=ui.S_BAR, highlightthickness=0)
+        bar.pack(side="bottom", fill="x")
+        bar.create_line(0, 0, px(600), 0, fill=ui.S_LINE)
+        self.msg = ui.CText(bar, 24, 25, "", 12, "regular", ui.MOOD["error"], "w", maxw=532)
+        for x, bw, text, bg, cmd in ((24, 123, "Restore defaults", ui.BTN, self.restore), (380, 84, "Cancel", ui.BTN, w.destroy),
+                                     (472, 84, "Save", ui.BLUE, self.save)):
+            b = ui.RButton(bar, bw, 24, 6, text, bg, size=13, weight="regular", command=cmd, parent_bg=ui.S_BAR)
+            bar.create_window(px(x), px(32), anchor="nw", window=b)
+        w.bind("<Escape>", lambda e: w.destroy())
+
+    def control(self, cv, key, kind, value, mid):
+        """The input on the right of a row (right edge at 556 points, 150 points wide column)."""
         if kind == "bool":
             v = tk.BooleanVar(value=bool(value)); self.vars[key] = (kind, [v])
-            tk.Checkbutton(ctl, variable=v, bg=BG, activebackground=BG, selectcolor="#3a3a3c", fg=FG).pack()
+            cv.create_window(px(556), px(mid), anchor="e", window=ui.Switch(cv, v))
         elif kind == "slider":
             v = tk.DoubleVar(value=float(value)); self.vars[key] = (kind, [v])
-            lab = tk.Label(ctl, text=fmt(value), bg=BG, fg=FG, width=4); lab.pack(side="right")
-            tk.Scale(ctl, variable=v, from_=0, to=100, orient="horizontal", showvalue=False, length=180, bg=BG, fg=FG,
-                     highlightthickness=0, troughcolor="#3a3a3c", command=lambda x, l=lab: l.config(text=fmt(float(x)))).pack(side="right")
+            lab = ui.CText(cv, 556, mid + 5, fmt(round(float(value))), 13, "regular", ui.PRIMARY, "e")
+            sl = ui.Slider(cv, v, 112, command=lambda x: lab.config(text=fmt(round(x))))
+            v.trace_add("write", lambda *_: lab.config(text=fmt(round(float(v.get())))))
+            cv.create_window(px(526), px(mid), anchor="e", window=sl)
         else:
             vals = list(value) if kind in ("range", "rangeint") else [value]
             vs = [tk.StringVar(value=fmt(x)) for x in vals]; self.vars[key] = (kind, vs)
-            for i, sv in enumerate(vs):
-                if i:
-                    tk.Label(ctl, text=" – ", bg=BG, fg=DIM).pack(side="left")
-                tk.Entry(ctl, textvariable=sv, width=7, justify="right", bg="#2a2a2c", fg=FG, insertbackground=FG, relief="flat").pack(side="left")
-            if unit:
-                tk.Label(ctl, text=" " + unit, bg=BG, fg=DIM, width=7, anchor="w").pack(side="left")
-        tk.Label(f, text=hint, bg=BG, fg=DIMMER, font=("Segoe UI", 8), wraplength=460, justify="left").grid(row=1, column=0, columnspan=2, sticky="w")
+            cv.create_window(px(556), px(mid), anchor="e", window=ui.FieldBox(cv, vs[-1]))
+            if len(vs) == 2:
+                ui.CText(cv, 484, mid + 5, "\u2013", 13, "regular", ui.SECONDARY, "c")
+                cv.create_window(px(476), px(mid), anchor="e", window=ui.FieldBox(cv, vs[0]))
+
+    def say(self, text, ok=False):
+        self.msg.config(text=text, fg=ui.SECONDARY if ok else ui.MOOD["error"])
 
     def restore(self):
         for key, (kind, vs) in self.vars.items():
@@ -481,30 +510,34 @@ class SettingsWindow:
             else:
                 for sv, x in zip(vs, list(d) if isinstance(d, (list, tuple)) else [d]):
                     sv.set(fmt(x))
-        self.msg.config(text="Defaults restored - press Save to keep them.", fg=MOOD["bite"])
+        self.say("Defaults loaded. Press Save to apply them.", ok=True)
 
     def save(self):
         out = read_settings()
         mins = {k: m for _, rows in SECTIONS for k, _, _, _, _, m in rows}
+        titles = {k: n for _, rows in SECTIONS for k, n, _, _, _, _ in rows}
         for key, (kind, vs) in self.vars.items():
             try:
                 if kind == "bool":
                     out[key] = bool(vs[0].get()); continue
                 if kind == "slider":
                     out[key] = int(round(vs[0].get())); continue
-                nums = [float(sv.get().replace(",", ".")) for sv in vs]
+                nums = [float(sv.get().strip().replace(",", ".")) for sv in vs]
             except ValueError:
-                return self.msg.config(text=f"{key}: please enter numbers only.", fg=MOOD["error"])
+                return self.say(f"{titles[key]}: please enter numbers only")
             if any(n < mins[key] for n in nums):
-                return self.msg.config(text=f"{key}: must be at least {fmt(mins[key])}.", fg=MOOD["error"])
+                return self.say(f"{titles[key]}: must be at least {fmt(mins[key])}")
+            if kind in ("int", "rangeint") and any(n != int(n) for n in nums):
+                return self.say(f"{titles[key]}: whole numbers only")
             if len(nums) == 2 and nums[0] > nums[1]:
-                return self.msg.config(text=f"{key}: the first value must not be larger than the second.", fg=MOOD["error"])
+                return self.say(f"{titles[key]}: the first value must not be larger than the second")
             if kind in ("int", "rangeint"):
                 nums = [int(n) for n in nums]
             out[key] = nums if len(nums) == 2 else nums[0]
         write_settings(out)
         self.win.destroy()
-        self.panel.flash_hint("Saved - applies from the next start")
+        self.panel.flash_hint("Settings saved \u2013 audio applies from the next cast")
+
 
 
 if __name__ == "__main__":
