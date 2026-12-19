@@ -1,6 +1,6 @@
 // audiotap_win: captures the audio of one process (and its child processes) through the WASAPI process loopback
 // (Windows 10 build 20348 / Windows 11 or newer) and writes raw Float32 mono samples at 48 kHz to stdout.
-// Same contract as the macOS helper audiotap: `audiotap_win <PID>`. While the process is silent Windows delivers no
+// Same contract as the macOS helper audiotap: `audiotap_win <PID> [<parent PID>]`; with a parent PID it ends when that process is gone. While the process is silent Windows delivers no
 // packets, so zeros are written to keep the stream running at real time (fish.py aborts when no data arrives).
 // Build (needs no SDK, csc.exe ships with Windows): see build_win.bat
 using System;
@@ -144,6 +144,13 @@ static class AudioTap
         if (hr != 0) { Fail("Start failed: 0x" + hr.ToString("X8")); return 1; }
         Console.Error.WriteLine("running (" + SampleRate + " Hz mono, process " + pid + ")");
 
+        Process parent = null;
+        int parentPid;
+        if (args.Length > 1 && int.TryParse(args[1], out parentPid))
+        {
+            try { parent = Process.GetProcessById(parentPid); } catch (ArgumentException) { return 0; }
+        }
+        long lastParentCheck = 0;
         Stream stdout = Console.OpenStandardOutput();
         Stopwatch clock = Stopwatch.StartNew();
         long written = 0;                                      // frames written so far
@@ -152,6 +159,11 @@ static class AudioTap
         while (true)
         {
             WaitForSingleObject(evt, 20);
+            if (parent != null && clock.ElapsedMilliseconds - lastParentCheck > 1000)
+            {
+                lastParentCheck = clock.ElapsedMilliseconds;
+                if (parent.HasExited) return 0;
+            }
             bool gotData = false;
             while (true)
             {

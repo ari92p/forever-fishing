@@ -58,7 +58,7 @@ SETTING_KEYS = ["KEYCODE", "KEYCODE_WIN",
                 "MIN_LOUDNESS", "LOG_FILE", "DEBUG_SAMPLES",
                 "MAX_TIMEOUTS", "MAX_IGNORED", "NO_AUDIO_TIMEOUT", "ENV_CHECK_EVERY", "NOT_VISIBLE_LIMIT"]
 DEFAULTS = {k: (list(globals()[k]) if isinstance(globals()[k], tuple) else globals()[k]) for k in SETTING_KEYS}
-SETTINGS_FILE = f"{HERE}/settings.json"
+SETTINGS_FILE = os.environ.get("FISHING_SETTINGS") or f"{HERE}/settings.json"      # the env var is for tests
 
 def apply_min_loudness():
     """Derive the detection thresholds from MIN_LOUDNESS (log scale, 50 = the tuned default)."""
@@ -398,7 +398,8 @@ def main():
         p.terminate()
         if raw: raw.close()
 
-if "--defaults" in sys.argv:      # for the window app's settings dialog
-    print(json.dumps(DEFAULTS)); sys.exit(0)
-sounds.ensure_sounds()
-main()
+if __name__ == "__main__":
+    if "--defaults" in sys.argv:      # for the window app's settings dialog
+        print(json.dumps(DEFAULTS)); sys.exit(0)
+    sounds.ensure_sounds()
+    main()

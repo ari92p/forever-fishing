@@ -142,5 +142,5 @@ def key_name(vk):
 
 
 def audiotap_cmd(pid):
-    """Command of the helper that writes WoW's audio as Float32 mono, 48 kHz, to stdout."""
-    return [os.path.join(HERE, "audiotap_win.exe"), str(pid)]
+    """Command of the helper that writes WoW's audio as Float32 mono, 48 kHz, to stdout (it ends when this process does)."""
+    return [os.path.join(HERE, "audiotap_win.exe"), str(pid), str(os.getpid())]   # the helper ends when this process ends
