@@ -73,9 +73,14 @@ class WindowsIntegrationTests(unittest.TestCase):
         quiet = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(8)"])
         tap = subprocess.Popen(self.w.audiotap_cmd(quiet.pid), stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
         data = []
-        threading.Thread(target=lambda: [data.append(os.read(tap.stdout.fileno(), 65536)) for _ in iter(int, 1)], daemon=True).start()
+        def rd():
+            while True:
+                c = os.read(tap.stdout.fileno(), 65536)
+                if not c: break
+                data.append(c)
+        threading.Thread(target=rd, daemon=True).start()
         time.sleep(4); tap.terminate(); quiet.kill()
-        a = np.frombuffer(b"".join(data)[:len(b"".join(data)) // 4 * 4], dtype=np.float32)
+        raw = b"".join(data); a = np.frombuffer(raw[:len(raw) // 4 * 4], dtype=np.float32)
         self.assertAlmostEqual(len(a) / 48000, 4, delta=0.7); self.assertEqual(float(np.abs(a).max()), 0.0)
 
     def test_helper_ends_when_its_parent_dies(self):
