@@ -92,3 +92,7 @@ scale: "Last bite: 12.3 s · loudness 62" above the Start button, and when a cas
 
 With "Write log file" every run's output is also saved to `fish.log`. Debug mode records the whole run (`full.raw`) and every bite candidate as a WAV clip into `samples_run/<time>/`
 (not part of the repo). To record by hand instead: `.venv/bin/python record.py 0.005`.
+
+## License
+
+MIT, see [LICENSE](LICENSE). The game sounds are Blizzard's and are not part of this repository; they are downloaded on your machine at first start.
