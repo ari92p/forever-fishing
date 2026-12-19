@@ -95,4 +95,4 @@ With "Write log file" every run's output is also saved to `fish.log`. Debug mode
 
 ## License
 
-MIT, see [LICENSE](LICENSE). The game sounds are Blizzard's and are not part of this repository; they are downloaded on your machine at first start.
+All rights reserved. You may run the unmodified software for personal, non-commercial use; copying, modifying, redistributing or reusing the code is not allowed without permission. See [LICENSE](LICENSE). The game sounds are Blizzard's and are not part of this repository; they are downloaded on your machine at first start.
