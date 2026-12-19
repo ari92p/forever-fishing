@@ -5,7 +5,8 @@ sys.path.insert(0, ROOT)
 import platform_mac
 
 
-class CommonBackendTests(unittest.TestCase):
+@unittest.skipIf(sys.platform == "win32", "the macOS backend is not used on Windows")
+class MacBackendTests(unittest.TestCase):
     def test_mac_alive(self):
         self.assertTrue(platform_mac.alive(os.getpid()))
         self.assertFalse(platform_mac.alive(2 ** 22 + 12345))

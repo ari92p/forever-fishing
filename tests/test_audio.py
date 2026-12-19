@@ -61,9 +61,11 @@ class StopWatcherTests(unittest.TestCase):
             feed(wfd)
             return fish.STOP.wait(2)
         finally:
-            sys.stdin = old; os.close(rfd)
-            try: os.close(wfd)
+            sys.stdin = old
+            try: os.close(wfd)                      # first the write end: the watcher thread then sees EOF and ends
             except OSError: pass
+            time.sleep(0.3)                         # (closing the read end under a blocked reader hangs on Windows)
+            os.close(rfd)
             fish.STOP.clear()
 
     def test_stop_line_sets_the_flag(self):

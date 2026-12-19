@@ -23,7 +23,7 @@ class WindowsIntegrationTests(unittest.TestCase):
         root = tk.Tk(); root.geometry("320x220+50+50")
         root.bind("<KeyPress>", lambda e: got.append(("down", e.keycode)))
         root.bind("<KeyRelease>", lambda e: got.append(("up", e.keycode)))
-        root.update()
+        root.update(); root.focus_force(); root.update()          # Tk drops key messages while it has no focus
         try:
             self.assertTrue(self.w.wow_visible(os.getpid()))
             t = threading.Thread(target=self.w.press, args=(0xBF, 2, 100, os.getpid())); t.start()
@@ -94,9 +94,15 @@ class WindowsIntegrationTests(unittest.TestCase):
             sleeper.kill()
             subprocess.run(["taskkill", "/F", "/PID", str(helper_pid)], capture_output=True)
 
-    def test_helper_fails_cleanly_for_a_missing_process(self):
-        r = subprocess.run([HELPER, "999999"], capture_output=True, text=True, timeout=20)
-        self.assertEqual(r.returncode, 1); self.assertIn("failed", r.stderr)
+    def test_helper_for_a_dead_process_delivers_silence_and_does_not_crash(self):
+        """Windows does not check the PID; fish.py notices a closed WoW through platform_win.alive instead."""
+        tap = subprocess.Popen([HELPER, "999999", str(os.getpid())], stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+        try:
+            data = os.read(tap.stdout.fileno(), 65536)
+            self.assertGreater(len(data), 0); self.assertEqual(data.count(b"\x00"), len(data))
+            self.assertIsNone(tap.poll())
+        finally:
+            tap.kill(); tap.wait()
 
     def test_helper_usage_message(self):
         r = subprocess.run([HELPER], capture_output=True, text=True, timeout=20)
